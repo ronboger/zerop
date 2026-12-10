@@ -1,6 +1,9 @@
 # zerop: zero-parameter protein structure search (0p)
 
-Paper: Boger & Doudna, *bioRxiv* (2026), [doi:10.64898/2026.12.03.771265](https://doi.org/10.64898/2026.12.03.771265).
+**Live web search:** [**https://0psearch.com**](https://0psearch.com) (SCOPe40, CATH S40, PDB50, and AFDB-Clusters 2.0M in the browser)
+**Preprint:** Boger & Doudna, *bioRxiv* (2026), [doi:10.64898/2026.12.03.771265](https://doi.org/10.64898/2026.12.03.771265)
+
+![Overview of 0p zero-parameter protein structure search](docs/fig1_overview.png)
 
 `zerop` searches protein structures using a closed-form, zero-parameter biophysical model with zero learned neural weights, zero discrete structural codebooks, and zero corpus-fitted descriptor statistics:
 
