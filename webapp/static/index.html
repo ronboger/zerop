@@ -212,7 +212,7 @@
       <div class="about-box" id="privacy">
         <h3>Data privacy for unpublished structures</h3>
         <p>Uploaded <code>.pdb</code> / <code>.cif</code> files are unpacked in a temporary directory for alignment and deleted immediately when the request completes. Uploaded coordinates and sequences are never written to persistent storage, logged, or used to train models.</p>
-        <p>Up to 32 recent search results are cached briefly in volatile RAM so switching FNR cutoffs is instant; cached entries clear on eviction, container restart, or idle scaledown (3 min for AFDB-Clusters). Aggregate, cookie-free page-view and database-load counters are used to monitor server health; query IDs, sequences, and coordinates are never tracked. For strict offline privacy on confidential unpublished structures, <a href="https://github.com/ronboger/zerop" target="_blank" rel="noopener">run 0p locally ↗</a>.</p>
+        <p>Recent search results (up to 64 per backend) are cached briefly in volatile RAM so repeat searches and switching FNR cutoffs are instant; cached entries clear on eviction, container restart, or idle scaledown (3 min for AFDB-Clusters). Aggregate, cookie-free page-view and database-load counters are used to monitor server health; query IDs, sequences, and coordinates are never tracked. For strict offline privacy on confidential unpublished structures, <a href="https://github.com/ronboger/zerop" target="_blank" rel="noopener">run 0p locally ↗</a>.</p>
       </div>
     </div>
     <p class="muted small" id="assets-line"></p>

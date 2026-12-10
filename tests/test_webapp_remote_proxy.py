@@ -183,7 +183,156 @@ def _upload(path: Path):
     return {"file": (path.name, path.read_bytes(), "chemical/x-pdb")}
 
 
+def _direct_remote_chain(pdb: str | None = None):
+    import numpy as np
+    from webapp.engine import ChainInput
+
+    text = pdb or "ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 50.00           C  \nEND\n"
+    seq = "AAAAA"
+    return ChainInput(
+        name="query",
+        bb=np.zeros((len(seq), 3, 3), dtype=np.float32),
+        seq=seq,
+        seg=np.zeros(len(seq), dtype=np.int32),
+        pdb=text,
+        labels=[str(i) for i in range(1, len(seq) + 1)],
+    )
+
+
+def _remote_search_payload() -> dict:
+    return dict(
+        db="upstream_db",
+        db_label="upstream label",
+        db_kind="afdb",
+        hits=[dict(rank=1, sid="AF-P00001-F1", score=42.0, p_fold=0.9)],
+        searched=1,
+        stage1_topk=20,
+        mode="3d",
+        seconds=2.5,
+        timing_ms={"kernel": 2400.0, "total": 2500.0},
+        query={},
+    )
+
+
+def _direct_remote_db(monkeypatch, side_effect):
+    from unittest.mock import Mock
+    from webapp.engine import RemoteDatabase
+
+    rdb = RemoteDatabase(dict(
+        id="remote_db",
+        label="Remote DB",
+        kind="afdb",
+        remote_url="http://127.0.0.1:9",
+        remote_db="upstream_db",
+    ))
+    request = Mock(side_effect=side_effect)
+    monkeypatch.setattr(rdb, "_request", request)
+    return rdb, request
+
+
 # --------------------------------------------------------------------------- tests
+def test_remote_search_memory_cache_repeated_query(monkeypatch):
+    def ok(*args, **kwargs):
+        return _remote_search_payload()
+
+    rdb, request = _direct_remote_db(monkeypatch, ok)
+    ch = _direct_remote_chain()
+    res1 = rdb.search(ch, 10, 20, None, "3d", alpha=0.10)
+    assert request.call_count == 1
+    assert res1["cached"] is False
+
+    res1["query"].update(kind="file", pdb="mutated")
+    res2 = rdb.search(ch, 10, 20, None, "3d", alpha=0.10)
+    assert request.call_count == 1
+    assert res2 is not res1
+    assert res2["cached"] is True
+    assert res2["seconds"] == 0.0
+    assert 0.0 <= res2["timing_ms"]["total"] < 2500.0
+    assert "kind" not in res2["query"] and "pdb" not in res2["query"]
+
+    res2["query"]["kind"] = "file"
+    res3 = rdb.search(ch, 10, 20, None, "3d", alpha=0.10)
+    assert request.call_count == 1
+    assert res3["cached"] is True and "kind" not in res3["query"]
+
+
+@pytest.mark.parametrize("change", ["alpha", "query"])
+def test_remote_search_memory_cache_key_bypasses(monkeypatch, change):
+    def ok(*args, **kwargs):
+        return _remote_search_payload()
+
+    rdb, request = _direct_remote_db(monkeypatch, ok)
+    ch = _direct_remote_chain()
+    rdb.search(ch, 10, 20, None, "3d", alpha=0.10)
+    assert request.call_count == 1
+    if change == "alpha":
+        rdb.search(ch, 10, 20, None, "3d", alpha=0.20)
+    else:
+        other = _direct_remote_chain(
+            "ATOM      1  CA  GLY A   1       1.000   0.000   0.000  1.00 50.00           C  \nEND\n"
+        )
+        rdb.search(other, 10, 20, None, "3d", alpha=0.10)
+    assert request.call_count == 2
+
+
+def test_remote_search_memory_cache_never_stores_errors(monkeypatch):
+    from webapp.engine import RemoteError
+
+    errors = [RemoteError(502, "backend error (HTTP 500)"), RemoteError(400, "rejected the request")]
+
+    def flaky(*args, **kwargs):
+        if errors:
+            raise errors.pop(0)
+        return _remote_search_payload()
+
+    rdb, request = _direct_remote_db(monkeypatch, flaky)
+    ch = _direct_remote_chain()
+    with pytest.raises(RemoteError) as e500:
+        rdb.search(ch, 10, 20, None, "3d", alpha=0.10)
+    assert e500.value.status == 502 and request.call_count == 1
+    with pytest.raises(RemoteError) as e400:
+        rdb.search(ch, 10, 20, None, "3d", alpha=0.10)
+    assert e400.value.status == 400 and request.call_count == 2
+
+    res = rdb.search(ch, 10, 20, None, "3d", alpha=0.10)
+    assert request.call_count == 3 and res["cached"] is False
+    again = rdb.search(ch, 10, 20, None, "3d", alpha=0.10)
+    assert request.call_count == 3 and again["cached"] is True
+
+
+def test_remote_structure_pdb_memory_cache(monkeypatch):
+    text = "ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 50.00           C  \nEND\n"
+
+    def ok(*args, **kwargs):
+        return text
+
+    rdb, request = _direct_remote_db(monkeypatch, ok)
+    assert rdb.structure_pdb("AF-P00001-F1") == text
+    assert rdb.structure_pdb("AF-P00001-F1") == text
+    assert request.call_count == 1
+
+
+def test_remote_structure_pdb_memory_cache_never_stores_errors(monkeypatch):
+    from webapp.engine import RemoteError
+
+    text = "ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 50.00           C  \nEND\n"
+    errors = [RemoteError(404, "unknown domain")]
+
+    def flaky(*args, **kwargs):
+        if errors:
+            raise errors.pop(0)
+        return text
+
+    rdb, request = _direct_remote_db(monkeypatch, flaky)
+    with pytest.raises(RemoteError):
+        rdb.structure_pdb("missing")
+    assert request.call_count == 1
+    assert rdb.structure_pdb("missing") == text
+    assert request.call_count == 2
+    assert rdb.structure_pdb("missing") == text
+    assert request.call_count == 2
+
+
 def test_info_and_databases_list_remote(client):
     info = client.get("/api/info").json()
     by_id = {d["id"]: d for d in info["databases"]}

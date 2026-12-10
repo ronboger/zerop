@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import bisect
 import collections
+import copy
 import functools
 import gzip
 import hashlib
@@ -888,6 +889,44 @@ class RemoteDatabase:
         self.default_topk: int = int(spec.get("default_topk", 1000))
         self.has_sva: bool = bool(spec.get("has_sva", False))
         self.slots = threading.BoundedSemaphore(max(1, int(spec.get("remote_max_parallel", 4))))
+        self.remote_cache_size = max(0, int(spec.get("remote_cache_size", 64)))
+        self.remote_cache_ttl_s = float(spec.get("remote_cache_ttl_s", 86400))
+        self.remote_struct_cache_size = max(0, int(spec.get("remote_struct_cache_size", 256)))
+        self._search_cache: collections.OrderedDict[tuple, tuple[float, dict]] = collections.OrderedDict()
+        self._search_cache_lock = threading.Lock()
+        self._struct_cache: collections.OrderedDict[str, str] = collections.OrderedDict()
+        self._struct_cache_lock = threading.Lock()
+
+    def _search_cache_get(self, key: tuple, t0: float) -> dict | None:
+        now = time.monotonic()
+        with self._search_cache_lock:
+            hit = self._search_cache.get(key)
+            if hit is None:
+                return None
+            if now - hit[0] > self.remote_cache_ttl_s:
+                del self._search_cache[key]
+                return None
+            self._search_cache.move_to_end(key)
+            res = hit[1]
+        out = copy.deepcopy(res)
+        out["cached"] = True
+        out["seconds"] = 0.0
+        timing_ms = out.get("timing_ms")
+        if not isinstance(timing_ms, dict):
+            timing_ms = {}
+            out["timing_ms"] = timing_ms
+        timing_ms["total"] = round((time.monotonic() - t0) * 1000.0, 1)
+        return out
+
+    def _search_cache_put(self, key: tuple, res: dict) -> None:
+        if self.remote_cache_size <= 0:
+            return
+        snapshot = copy.deepcopy(res)
+        with self._search_cache_lock:
+            self._search_cache[key] = (time.monotonic(), snapshot)
+            self._search_cache.move_to_end(key)
+            while len(self._search_cache) > self.remote_cache_size:
+                self._search_cache.popitem(last=False)
 
     def _token(self) -> str | None:
         if not self.token_env:
@@ -946,6 +985,18 @@ class RemoteDatabase:
                alpha: float = DEFAULT_ALPHA) -> dict:
         # ``alpha`` asks the backend for conformal recall control at that risk level; ``top`` stays
         # as a hard cap on returned rows and ``topk`` as a Stage-1 hint for older backends.
+        t0 = time.monotonic()
+        cache_key = (
+            hashlib.sha256(qchain.pdb.encode("utf-8")).hexdigest(),
+            int(top),
+            int(topk),
+            exclude or "",
+            mode,
+            round(float(alpha), 4),
+        )
+        cached = self._search_cache_get(cache_key, t0)
+        if cached is not None:
+            return cached
         body = dict(
             db=self.remote_db,
             query=dict(name=qchain.name, pdb=qchain.pdb),
@@ -981,11 +1032,25 @@ class RemoteDatabase:
         q.setdefault("seq", qchain.seq)
         q.setdefault("labels", qchain.labels)
         res["query"] = q
+        res.setdefault("cached", False)
+        self._search_cache_put(cache_key, res)
         return res
 
     def structure_pdb(self, sid: str) -> str:
+        with self._struct_cache_lock:
+            cached = self._struct_cache.get(sid)
+            if cached is not None:
+                self._struct_cache.move_to_end(sid)
+                return cached
         path = f"/api/structure/{urllib.parse.quote(self.remote_db, safe='')}/{urllib.parse.quote(sid, safe='')}"
-        return self._request("GET", path, timeout=self.short_timeout, want_json=False)
+        text = self._request("GET", path, timeout=self.short_timeout, want_json=False)
+        if isinstance(text, str) and text.strip() and self.remote_struct_cache_size > 0:
+            with self._struct_cache_lock:
+                self._struct_cache[sid] = text
+                self._struct_cache.move_to_end(sid)
+                while len(self._struct_cache) > self.remote_struct_cache_size:
+                    self._struct_cache.popitem(last=False)
+        return text
 
     def search_domains(self, q: str, limit: int = 12) -> list[dict]:
         if len(q.strip()) < 2:
