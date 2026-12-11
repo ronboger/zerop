@@ -12,5 +12,6 @@ __version__ = "0.1.0"
 from .constants import (AA_WEIGHT, COS_SCALE, COS_SHIFT, CSLS, DIM, GAP_EXTEND, GAP_OPEN,  # noqa: F401
                         TIER0_DIM)
 from .features import featurize, polymer_null_moments  # noqa: F401
+from .lolalign import LolAlignHit, LolAlignNotFound, lolalign_hits  # noqa: F401
 from .pool import domain_vector  # noqa: F401
 from .structure import Backbone, read_structure  # noqa: F401

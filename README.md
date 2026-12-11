@@ -120,6 +120,54 @@ names if you want self-hits.
 Rebuild feature sets and search databases generated before the `ca_reflect` port from their
 source structures with `zerop featurize` or `zerop createdb`.
 
+### LoL-align on top of 0p
+
+Add `--lolalign` to `easy-search` or `search` to re-rank the first 100 hits per
+query by LoL score. Set `--lolalign-top 0` to align every reported hit and
+`--lolalign-keep-zerop` to save the original hits TSV. Foldseek uses the original
+structures in `easy-search` and Cα traces when given 0p mmap databases. If
+Foldseek splits a structure into chains, the highest-scoring chain pair is reported.
+
+```bash
+zerop easy-search tests/data/d1abaa_.ent tests/data/ --lolalign \
+  --lolalign-backend foldseek --lolalign-keep-zerop hits.tsv -o aligned.tsv
+
+zerop createdb tests/data/ -o scope
+zerop search scope scope --lolalign --lolalign-top 20 -o scope-aligned.tsv
+
+# Re-rank an existing 0p shortlist. The target source defaults to the query source.
+zerop lolalign hits.tsv --query tests/data/ --backend foldseek --top 0 -o -
+```
+
+Foldseek with `lolalign` is an optional external GPL-3.0 tool. Install it separately
+from MIT-licensed `zerop`. Put Foldseek on `PATH`, set `ZEROP_FOLDSEEK_BIN`, or pass
+`--foldseek-bin`. Use `--query-fsdb` and
+`--target-fsdb` with the standalone command to reuse prebuilt Foldseek databases.
+
+Choose `--lolalign-backend 0p-lib` in search or `--backend 0p-lib` in
+`zerop lolalign` to use the optional advanced backend for continuous 55D 0p
+descriptors. Compile a shared library separately that exposes the continuous
+55D 0p unary C ABI. See [the ctypes signature](src/zerop/lolalign.py) in
+`_lib_hits` for `run_lol_var_lorentz_t548_path_omp` (scores and paths) and
+`run_lol_var_lorentz_t548_omp` (scores only). Pass its path with
+`--lolalign-lib` or set `ZEROP_LOLALIGN_LIB`. The `auto` backend selects
+`0p-lib` when either is set and selects Foldseek otherwise. Run `zerop info`
+to see the available backends.
+
+```bash
+zerop lolalign hits.tsv --query-db scope --backend 0p-lib \
+  --lolalign-lib /path/to/your/library.so --multidomain 1 -o continuous.tsv
+```
+
+The TSV keeps the original `zerop_score`, `zerop_lddt` and `zerop_tm`. It also
+reports the LoL score, alignment metrics and gapped sequences when available.
+With Foldseek, `tm_score` is Foldseek's `alntmscore`, and `lol_prob` is the LoL
+probability. With `0p-lib`, `tm_score` is a query-normalized, single-pass Kabsch
+TM-score when the library returns an alignment path. The `--aa-weight` option
+forwards its BLOSUM62 weight to `0p-lib`. This backend skips pairs involving
+chains longer than 2048 residues. Use `--no-aln-seq` to omit the two gapped
+sequence columns.
+
 ### GPU search (optional CUDA)
 
 Build the standalone CUDA Stage-1 + fused Stage-2 SW engine (`sw_fast_0p_gpu`) with CMake or `make gpu` (MIT-licensed, zero Foldseek dependency; CPU-only builds do not require CUDA):

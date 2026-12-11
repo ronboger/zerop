@@ -4,6 +4,7 @@
     zerop createdb   <structures...|PREFIX> -o DB    build an mmap search DB
     zerop search     QUERY_DB TARGET_DB -o hits.tsv  Stage-1 512D + Stage-2 SW (primary config)
     zerop easy-search <query structures> <target structures> -o hits.tsv [--tmp DIR]
+    zerop lolalign   hits.tsv -o aligned.tsv         re-rank 0p hits with LoL-align
     zerop calibrate  hits.tsv -o calibrated.tsv      Venn-Abers family/superfamily/fold probabilities
     zerop index      PREFIX -o index.faiss           FAISS index over 512D vectors (flat | ivf + e-means)
     zerop multimer   Q.pdb T.pdb [...]               chain-matched complex score
@@ -24,6 +25,10 @@ from pathlib import Path
 from . import __version__
 from . import constants as K
 from .calibrate import SVA_TABLES
+from .lolalign import LolAlignNotFound, detect_lolalign, lolalign_hits, resolve_backend
+
+_LOLALIGN_DEFAULTS = dict(top=100, multidomain=1, backend="auto", candidate_seeds=10, refine_seeds=3)
+_STDOUT_PATHS = ("-", "/dev/stdout")
 
 
 def _is_featurize_prefix(inputs) -> bool:
@@ -150,6 +155,54 @@ def _validate_search_args(parser, a):
         if a.dump_pre3d is not None:
             parser.error("--bnb-exact/--bnb-cqr cannot be combined with --dump-pre3d")
 
+    if a.lolalign:
+        if a.lolalign_keep_zerop is not None:
+            raw, aligned = a.lolalign_keep_zerop, a.output
+            if (raw in _STDOUT_PATHS and aligned in _STDOUT_PATHS) or Path(raw).resolve() == Path(aligned).resolve():
+                parser.error("--lolalign-keep-zerop and --output must be different destinations")
+        _validate_lolalign_args(parser, a, integrated=True)
+    else:
+        if a.no_aln_seq:
+            parser.error("--no-aln-seq requires --lolalign")
+        for name in [*("lolalign_" + key for key in _LOLALIGN_DEFAULTS),
+                     "lolalign_keep_zerop", "foldseek_bin", "lolalign_lib"]:
+            if getattr(a, name) is not None:
+                parser.error(f"--{name.replace('_', '-')} requires --lolalign")
+
+
+def _validate_lolalign_args(parser, a, *, integrated=False):
+    prefix = "lolalign_" if integrated else ""
+    options = {key: getattr(a, prefix + key) for key in _LOLALIGN_DEFAULTS}
+    options = {key: _LOLALIGN_DEFAULTS[key] if value is None else value for key, value in options.items()}
+    for key, minimum in (("top", 0), ("candidate_seeds", 1), ("refine_seeds", 0)):
+        if options[key] < minimum:
+            flag = (prefix + key).replace("_", "-")
+            parser.error(f"--{flag} must be {'positive' if minimum else 'nonnegative'}")
+    if a.threads is not None and a.threads <= 0:
+        parser.error("--threads must be positive")
+    try:
+        options["backend"] = resolve_backend(options["backend"], a.foldseek_bin, a.lolalign_lib)
+    except LolAlignNotFound as exc:
+        parser.error(str(exc))
+    a.lolalign_options = dict(options, threads=a.threads, workers=getattr(a, "workers", None),
+                              aa_weight=K.AA_WEIGHT if a.aa_weight is None else a.aa_weight,
+                              include_aln_seq=not a.no_aln_seq, tmp=getattr(a, "tmp", None))
+
+
+def _validate_lolalign_sources(parser, a):
+    query_flags = ("query_db", "query", "query_fsdb")
+    if sum(getattr(a, flag) is not None for flag in query_flags) != 1:
+        parser.error("choose one LoL-align query source: --query-db, --query, or --query-fsdb")
+    for suffix in ("_db", "", "_fsdb"):
+        if getattr(a, "target" + suffix) is not None and getattr(a, "query" + suffix) is None:
+            spelling = suffix.replace("_", "-")
+            parser.error(f"--target{spelling} requires --query{spelling}")
+    if a.query_fsdb is not None and a.backend == "0p-lib":
+        parser.error("--query-fsdb requires the foldseek backend")
+    _validate_lolalign_args(parser, a)
+    if a.query_fsdb is not None and a.lolalign_options["backend"].name != "foldseek":
+        parser.error("--query-fsdb requires the foldseek backend (pass --backend foldseek)")
+
 
 def _run_search_output(query_db, target_db, out, *, topk, threads, rescore3d,
                        aa_weight=None, rev=True, tm_fast1=False,
@@ -169,7 +222,7 @@ def _run_search_output(query_db, target_db, out, *, topk, threads, rescore3d,
         Path(dump_pre3d).parent.mkdir(parents=True, exist_ok=True)
     if timing_json is not None:
         Path(timing_json).parent.mkdir(parents=True, exist_ok=True)
-    if out not in ("-", "/dev/stdout"):
+    if out not in _STDOUT_PATHS:
         Path(out).parent.mkdir(parents=True, exist_ok=True)
         search_to_file(query_db, target_db, out, **kw)
         return
@@ -222,22 +275,51 @@ def _search_kwargs(a):
     )
 
 
+def _align_output(a, hits, **sources):
+    try:
+        lolalign_hits(hits, a.output, **sources, **a.lolalign_options)
+    except (RuntimeError, ValueError, OSError) as exc:
+        sys.exit(f"LoL-align: {exc}")
+
+
+def _search_and_align(a, qdb, tdb, **sources):
+    kwargs = _search_kwargs(a)
+    if not a.lolalign:
+        _run_search_output_or_exit(qdb, tdb, a.output, **kwargs)
+        return
+    with tempfile.TemporaryDirectory(dir=a.lolalign_options["tmp"]) as td:
+        keep = a.lolalign_keep_zerop
+        hits = Path(td) / "hits.tsv" if keep is None or keep in _STDOUT_PATHS else keep
+        _run_search_output_or_exit(qdb, tdb, hits, **kwargs)
+        if keep in _STDOUT_PATHS:
+            with open(hits) as fh:
+                shutil.copyfileobj(fh, sys.stdout)
+        _align_output(a, hits, **sources)
+
+
 def cmd_search(a):
-    _run_search_output_or_exit(a.query_db, a.target_db, a.output, **_search_kwargs(a))
+    _search_and_align(a, a.query_db, a.target_db, query_db=a.query_db, target_db=a.target_db)
+
+
+def _prepare_easy_source(inputs, prefix, workers):
+    from .search import createdb, createdb_from_prefix
+    if _is_featurize_prefix(inputs):
+        return createdb_from_prefix(inputs[0], prefix), None
+    entries = _entries_from_inputs(inputs, workers)
+    return createdb(entries, prefix), entries
 
 
 def cmd_easy_search(a):
-    from .search import createdb, createdb_from_prefix
     with tempfile.TemporaryDirectory(dir=a.tmp) as td:
-        if _is_featurize_prefix(a.query):
-            qdb = createdb_from_prefix(a.query[0], Path(td) / "q")
-        else:
-            qdb = createdb(_entries_from_inputs(a.query, a.workers), Path(td) / "q")
-        if _is_featurize_prefix(a.target):
-            tdb = createdb_from_prefix(a.target[0], Path(td) / "t")
-        else:
-            tdb = createdb(_entries_from_inputs(a.target, a.workers), Path(td) / "t")
-        _run_search_output_or_exit(qdb, tdb, a.output, **_search_kwargs(a))
+        qdb, qentries = _prepare_easy_source(a.query, Path(td) / "q", a.workers)
+        tdb, tentries = _prepare_easy_source(a.target, Path(td) / "t", a.workers)
+        _search_and_align(a, qdb, tdb, query_paths=a.query, target_paths=a.target,
+                          query_entries=qentries, target_entries=tentries)
+
+
+def cmd_lolalign(a):
+    _align_output(a, a.hits, query_paths=a.query, target_paths=a.target,
+                  query_db=a.query_db, target_db=a.target_db, query_fsdb=a.query_fsdb, target_fsdb=a.target_fsdb)
 
 
 def cmd_calibrate(a):
@@ -342,6 +424,7 @@ def cmd_info(a):
     except kernels.KernelNotFound:
         info["tmalign"] = None
         info["vnni256"] = None
+    info["lolalign"] = detect_lolalign()
     print(json.dumps(info, indent=2))
 
 
@@ -353,6 +436,23 @@ def main(argv=None):
     def add_workers(sp):
         sp.add_argument("--workers", type=int, default=None, help="featurization processes")
 
+    def add_lolalign_opts(sp, *, integrated=False):
+        prefix = "lolalign-" if integrated else ""
+        defaults = {} if integrated else _LOLALIGN_DEFAULTS
+        sp.add_argument(f"--{prefix}top", type=int, default=defaults.get("top"),
+                        help="maximum 0p hits to align per query (default 100, 0 = all)")
+        sp.add_argument(f"--{prefix}multidomain", type=int, choices=(0, 1), default=defaults.get("multidomain"),
+                        help="enable multidomain alignment (default 1)")
+        sp.add_argument(f"--{prefix}backend", choices=("auto", "foldseek", "0p-lib"), default=defaults.get("backend"),
+                        help="LoL-align backend (default auto)")
+        sp.add_argument("--foldseek-bin", metavar="PATH", help="Foldseek executable with lolalign")
+        sp.add_argument("--lolalign-lib", metavar="PATH", help="user-built shared library exposing the continuous 55D 0p ABI")
+        sp.add_argument(f"--{prefix}candidate-seeds", type=int, default=defaults.get("candidate_seeds"),
+                        help="candidate seeds per pair (default 10)")
+        sp.add_argument(f"--{prefix}refine-seeds", type=int, default=defaults.get("refine_seeds"),
+                        help="seeds to refine per pair (default 3)")
+        sp.add_argument("--no-aln-seq", action="store_true", help="omit qaln and taln columns")
+
     def add_search_opts(sp):
         sp.add_argument("--topk", type=int, default=None,
                         help="Stage-1 shortlist size (default 1000 when --stage1-thresh is unset)")
@@ -360,7 +460,7 @@ def main(argv=None):
         sp.add_argument("--rescore3d", choices=("auto", "on", "off"), default="auto",
                         help="TM-align 3D rescoring (paper primary config); auto = on if built with TM-align")
         sp.add_argument("--aa-weight", type=float, default=None,
-                        help=f"BLOSUM62 weight (default {K.AA_WEIGHT}; 0.0 for pure structure-only 0p)")
+                        help=f"BLOSUM62 weight for 0p search and 0p-lib (default {K.AA_WEIGHT}, 0.0 for structure-only)")
         sp.add_argument("--no-rev", action="store_true",
                         help="disable reverse-query subtraction (forward-only SW; useful for large helical / size-mismatched queries)")
         sp.add_argument("--tm-fast1", action="store_true",
@@ -385,6 +485,9 @@ def main(argv=None):
                         help="exact 1D-upper-bound branch-and-bound for Top-max-out 3D rescoring")
         sp.add_argument("--bnb-cqr", default=None, metavar="PATH",
                         help="Mondrian quadratic CQR model JSON for branch-and-bound 3D rescoring")
+        sp.add_argument("--lolalign", action="store_true", help="re-rank hits with LoL-align")
+        sp.add_argument("--lolalign-keep-zerop", metavar="PATH", help="also write the original 0p hits TSV")
+        add_lolalign_opts(sp, integrated=True)
 
     sp = sub.add_parser("featurize", help="compute 55D + 512D features")
     sp.add_argument("inputs", nargs="+")
@@ -413,6 +516,22 @@ def main(argv=None):
     add_workers(sp)
     add_search_opts(sp)
     sp.set_defaults(fn=cmd_easy_search)
+
+    sp = sub.add_parser("lolalign", help="re-rank 0p hits with LoL-align")
+    sp.add_argument("hits", help="0p hits TSV")
+    sp.add_argument("-o", "--output", required=True, help="LoL-align hits TSV or - for stdout")
+    sp.add_argument("--query-db", metavar="QDB", help="query 0p mmap database prefix")
+    sp.add_argument("--target-db", metavar="TDB", help="target 0p mmap database prefix (defaults to query)")
+    sp.add_argument("--query", nargs="+", metavar="PATH", help="query structures, directories, or a featurize prefix")
+    sp.add_argument("--target", nargs="+", metavar="PATH", help="target structures or prefix (defaults to query)")
+    sp.add_argument("--query-fsdb", metavar="Q_FSDB", help="query Foldseek database prefix")
+    sp.add_argument("--target-fsdb", metavar="T_FSDB", help="target Foldseek database prefix (defaults to query)")
+    add_lolalign_opts(sp)
+    sp.add_argument("--aa-weight", type=float, default=K.AA_WEIGHT, help=f"0p-lib BLOSUM62 weight (default {K.AA_WEIGHT})")
+    sp.add_argument("--threads", type=int, default=None)
+    sp.add_argument("--tmp", default=None, help="directory for temporary Foldseek DBs")
+    add_workers(sp)
+    sp.set_defaults(fn=cmd_lolalign)
 
     sp = sub.add_parser("calibrate", help="add calibrated Venn-Abers probabilities using optional precomputed SCOPe40 v2.01 / CATH S40 maps")
     sp.add_argument("hits")
@@ -444,6 +563,8 @@ def main(argv=None):
     a = p.parse_args(argv)
     if a.cmd in ("search", "easy-search"):
         _validate_search_args(p, a)
+    elif a.cmd == "lolalign":
+        _validate_lolalign_sources(p, a)
     a.fn(a)
 
 

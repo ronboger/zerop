@@ -95,3 +95,11 @@ The web UI (`webapp/static/index.html`) also loads the Inter and JetBrains Mono 
 Fonts (`fonts.googleapis.com` / `fonts.gstatic.com`) at runtime. Both fonts are licensed under the
 SIL Open Font License 1.1. Browsers that load the page send requests to Google's font servers.
 No font files are bundled in this repository.
+
+## 5. Optional LoL-align backends
+
+`zerop lolalign` and the search option `--lolalign` invoke a user-installed
+Foldseek executable with `lolalign` (GPL-3.0) strictly as a separate process.
+Users may also select `0p-lib` and supply their own separately built shared
+library, which zerop loads at runtime. The zerop distribution excludes Foldseek
+and LoL-align source, and its build links neither implementation.
