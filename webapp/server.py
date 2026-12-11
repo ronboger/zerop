@@ -40,6 +40,7 @@ from .engine import (
     list_chains_from_text,
     normalize_structure_id,
     parse_chain_text,
+    split_afdb_model_id,
 )
 
 MAX_UPLOAD = 20 * 1024 * 1024
@@ -56,6 +57,52 @@ def split_pdb_input(raw: str) -> tuple[str, str | None]:
     if not m:
         raise ValueError("PDB ID must be 4 letters or digits, optionally followed by :A or _A for a chain")
     return m.group(1).lower(), (m.group(2) or None)
+
+
+def _public_search_key(
+    structure_id: str,
+    pdb_id: str,
+    af_id: str,
+    chain: str,
+    mode: str,
+    exclude_self: bool,
+    topk: int,
+) -> tuple | None:
+    """Normalize a public PDB / AlphaFold input into the remote alias key, or return None."""
+    chain_str = (chain or "").strip()
+    embedded = None
+    source_value = ""
+    if structure_id.strip():
+        source_value = structure_id
+        try:
+            kind, ident, embedded = classify_structure_id(structure_id)
+        except ValueError:
+            return None
+    elif pdb_id.strip():
+        try:
+            ident, embedded = split_pdb_input(pdb_id)
+        except ValueError:
+            return None
+        kind = "pdb"
+    elif af_id.strip():
+        source_value = af_id
+        try:
+            kind, ident, _ = classify_structure_id(af_id)
+        except ValueError:
+            return None
+        if kind != "afdb":
+            return None
+    else:
+        return None
+    if kind == "afdb":
+        try:
+            acc, frag = split_afdb_model_id(source_value)
+        except ValueError:
+            return None
+        ident = acc if frag == 1 else f"{acc}-F{frag}"
+    if not chain_str and embedded:
+        chain_str = embedded
+    return (kind, ident.upper(), chain_str, mode, bool(exclude_self), int(topk))
 
 
 def resolve_chain_id(chain: str | None, chains: list[tuple[str, int]]) -> str | None:
@@ -807,9 +854,18 @@ def create_app(engine: FastZeroPEngine, static_dir: str | Path) -> FastAPI:
             rdb = engine.get_remote(db)
             if rdb is not None:
                 db_name = rdb.id
-                ch, src = await load_slot(file, pdb_id, af_id, sid, rdb.id, chain, "query", structure_id)
                 top = max(1, min(int(top), DISPLAY_CAP))
                 topk = max(top, min(int(topk), 2000))
+                public_key = None
+                if (file is None or not file.filename) and not sid.strip():
+                    public_key = _public_search_key(structure_id, pdb_id, af_id, chain, mode, exclude_self, topk)
+                if public_key is not None:
+                    hit = await asyncio.to_thread(rdb.lookup_public_id, public_key, alpha_v, top)
+                    if hit is not None:
+                        _release_local_slot(request)
+                        status_code = 200
+                        return hit
+                ch, src = await load_slot(file, pdb_id, af_id, sid, rdb.id, chain, "query", structure_id)
                 exclude = src["id"] if src.get("kind") == "gallery" and src.get("db") == rdb.id and exclude_self else None
                 if len(ch.seq) > engine.max_residues:
                     raise HTTPException(
@@ -825,6 +881,9 @@ def create_app(engine: FastZeroPEngine, static_dir: str | Path) -> FastAPI:
                 except RemoteError as e:
                     raise HTTPException(e.status, e.detail)
                 res["query"].update(shown(ch, src))
+                if public_key is not None and src["kind"] != "file":
+                    cache_key = rdb.search_cache_key(ch, topk, exclude, mode)
+                    rdb.bind_public_id(public_key, cache_key, query=res["query"])
                 status_code = 200
                 return res
             try:

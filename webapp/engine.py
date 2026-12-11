@@ -11,11 +11,14 @@ import collections
 import functools
 import gzip
 import hashlib
+import http.client
+import io
 import json
 import math
 import mmap
 import os
 import re
+import ssl
 import struct
 import subprocess
 import tempfile
@@ -124,6 +127,14 @@ def classify_structure_id(raw: str) -> tuple[str, str, str | None]:
     )
 
 
+def split_afdb_model_id(raw: str) -> tuple[str, int]:
+    """Return the canonical UniProt accession and AlphaFold fragment number for an AFDB ID."""
+    m = _AFDB_RE.fullmatch(normalize_structure_id(raw))
+    if not m:
+        raise ValueError("AlphaFold / UniProt accession must look like P02185 or A0A7C5SD50")
+    return m.group(1).upper(), int(m.group(2) or 1)
+
+
 class _TTLCache:
     """Small thread-safe LRU cache with a time-to-live, for downloaded RCSB / AlphaFold DB files.
 
@@ -145,7 +156,7 @@ class _TTLCache:
         hit = self._data.get(key)
         if hit is None:
             return None
-        if time.monotonic() - hit[0] > self.ttl_s:
+        if time.monotonic() - hit[0] >= self.ttl_s:
             del self._data[key]
             return None
         self._data.move_to_end(key)
@@ -158,14 +169,18 @@ class _TTLCache:
             while len(self._data) > self.maxsize:
                 self._data.popitem(last=False)
 
+    def discard(self, key: tuple) -> None:
+        with self._lock:
+            self._data.pop(key, None)
+
     def clear(self) -> None:
         with self._lock:
             self._data.clear()
 
 
 FETCH_CACHE = _TTLCache(
-    maxsize=int(os.environ.get("ZEROP_FETCH_CACHE_SIZE", "64")),
-    ttl_s=float(os.environ.get("ZEROP_FETCH_CACHE_TTL_S", "900")),
+    maxsize=int(os.environ.get("ZEROP_FETCH_CACHE_SIZE", "128")),
+    ttl_s=float(os.environ.get("ZEROP_FETCH_CACHE_TTL_S", "7200")),
 )
 
 
@@ -855,12 +870,13 @@ class RemoteError(Exception):
 class _RemoteCache:
     """Byte-budgeted LRU of compressed responses with single-flight fetches."""
 
-    def __init__(self, max_bytes: int, encode, decode, lock):
+    def __init__(self, max_bytes: int, encode, decode, lock, on_clear=None):
         self.max_bytes = max_bytes
         self.ttl_s = 86400.0
         self._encode = encode
         self._decode = decode
         self._lock = lock
+        self._on_clear = on_clear
         self._data: collections.OrderedDict[tuple, tuple[float, bytes]] = collections.OrderedDict()
         self._bytes = 0
         self._flights: dict[tuple, Future] = {}
@@ -900,6 +916,16 @@ class _RemoteCache:
             self._bytes = 0
             # Existing callers can finish, but their responses cannot refill the cache.
             self._flights.clear()
+        if self._on_clear is not None:
+            self._on_clear()
+
+    def put(self, key: tuple, value) -> bool:
+        blob = self._encode(value)
+        if not self.max_bytes or len(blob) > self.max_bytes:
+            return False
+        with self._lock:
+            self._put_locked(key, blob)
+        return True
 
     def get_or_fetch(self, key: tuple, fetch, *, on_fetch=None, cache_if=None):
         with self._lock:
@@ -949,6 +975,164 @@ def _remote_cache_bytes(spec: dict, key: str, env: str, default_mb: int) -> int:
     return default_mb * 1024 * 1024
 
 
+@dataclass
+class _WireResponse:
+    """Small internal HTTP response object returned by the keep-alive transport."""
+
+    status: int
+    reason: str
+    headers: list[tuple[str, str]]
+    body: bytes
+
+    def header(self, name: str) -> str:
+        wanted = name.lower()
+        for key, value in self.headers:
+            if key.lower() == wanted:
+                return value
+        return ""
+
+
+@dataclass
+class _PooledHTTPConnection:
+    conn: http.client.HTTPConnection
+    uses: int = 0
+
+
+_RETRYABLE_IDLE_ERRORS = (
+    http.client.RemoteDisconnected,
+    http.client.BadStatusLine,
+    BrokenPipeError,
+    ConnectionResetError,
+)
+
+
+class _KeepAliveHTTPPool:
+    """Bounded thread-safe HTTP/HTTPS keep-alive pool for one remote backend.
+
+    ``http.client`` does not know whether a server has silently timed out an idle
+    keep-alive socket. The request method therefore retries exactly once when a
+    previously used connection fails with one of the usual stale-socket errors;
+    failures on a fresh connection are surfaced immediately.
+    """
+
+    def __init__(self, base_url: str, size: int = 8):
+        parts = urllib.parse.urlsplit(base_url)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError(f"remote pool URL must be http(s): {base_url!r}")
+        self.base_url = base_url.rstrip("/")
+        self.scheme = parts.scheme
+        self.host = parts.hostname
+        self.port = parts.port
+        self.prefix = parts.path.rstrip("/")
+        self.size = max(1, int(size))
+        self._ssl_context = ssl.create_default_context() if self.scheme == "https" else None
+        self._idle: list[_PooledHTTPConnection] = []
+        self._total = 0
+        self._cond = threading.Condition()
+
+    def _new_connection(self, timeout: float) -> http.client.HTTPConnection:
+        if self.scheme == "https":
+            return http.client.HTTPSConnection(
+                self.host, self.port, timeout=timeout, context=self._ssl_context
+            )
+        return http.client.HTTPConnection(self.host, self.port, timeout=timeout)
+
+    def _acquire(self, timeout: float) -> _PooledHTTPConnection:
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while True:
+                if self._idle:
+                    return self._idle.pop()
+                if self._total < self.size:
+                    self._total += 1
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("timed out waiting for a remote backend connection")
+                self._cond.wait(remaining)
+        try:
+            return _PooledHTTPConnection(self._new_connection(timeout))
+        except BaseException:
+            with self._cond:
+                self._total -= 1
+                self._cond.notify()
+            raise
+
+    def _release(self, pooled: _PooledHTTPConnection, reusable: bool) -> None:
+        if not reusable:
+            try:
+                pooled.conn.close()
+            except Exception:
+                pass
+        with self._cond:
+            if reusable:
+                self._idle.append(pooled)
+            else:
+                self._total -= 1
+            self._cond.notify()
+
+    def _target(self, path: str) -> str:
+        if not path.startswith("/"):
+            path = "/" + path
+        return self.prefix + path
+
+    @staticmethod
+    def _set_timeout(conn: http.client.HTTPConnection, timeout: float) -> None:
+        conn.timeout = timeout
+        if conn.sock is not None:
+            conn.sock.settimeout(timeout)
+
+    def _roundtrip(
+        self,
+        pooled: _PooledHTTPConnection,
+        method: str,
+        path: str,
+        *,
+        headers: dict[str, str],
+        body: bytes | None,
+        timeout: float,
+        max_wire_bytes: int,
+    ) -> tuple[_WireResponse, bool]:
+        conn = pooled.conn
+        self._set_timeout(conn, timeout)
+        conn.request(method.upper(), self._target(path), body=body, headers=headers)
+        response = conn.getresponse()
+        raw = response.read(max_wire_bytes + 1)
+        pooled.uses += 1
+        reusable = not response.will_close and len(raw) <= max_wire_bytes
+        return _WireResponse(response.status, response.reason, response.getheaders(), raw), reusable
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        headers: dict[str, str],
+        body: bytes | None = None,
+        timeout: float,
+        max_wire_bytes: int,
+    ) -> _WireResponse:
+        for attempt in range(2):
+            pooled = self._acquire(timeout)
+            reused = pooled.uses > 0
+            try:
+                wire, reusable = self._roundtrip(
+                    pooled, method, path, headers=headers, body=body,
+                    timeout=timeout, max_wire_bytes=max_wire_bytes,
+                )
+            except _RETRYABLE_IDLE_ERRORS:
+                self._release(pooled, reusable=False)
+                if reused and attempt == 0:
+                    continue
+                raise
+            except BaseException:
+                self._release(pooled, reusable=False)
+                raise
+            self._release(pooled, reusable=reusable)
+            return wire
+        raise AssertionError("unreachable")
+
+
 class RemoteDatabase:
     """A database served by another 0p-compatible HTTP backend.
 
@@ -993,20 +1177,44 @@ class RemoteDatabase:
         self.default_topk: int = int(spec.get("default_topk", 1000))
         self.has_sva: bool = bool(spec.get("has_sva", False))
         self.slots = threading.BoundedSemaphore(max(1, int(spec.get("remote_max_parallel", 4))))
+        self._http = _KeepAliveHTTPPool(self.url, size=int(spec.get("remote_pool_size", 8)))
         self._cache_lock = threading.RLock()
         self._index_version: str | None = None
+        try:
+            alias_size = int(os.environ.get("ZEROP_PUBLIC_ALIAS_CACHE_SIZE", spec.get("public_alias_cache_size", 512)))
+        except (TypeError, ValueError, OverflowError):
+            alias_size = 512
+        self._public_aliases = _TTLCache(maxsize=max(0, alias_size), ttl_s=86400.0)
         self._search_cache = _RemoteCache(
             _remote_cache_bytes(spec, "remote_cache_mb", "ZEROP_REMOTE_SEARCH_CACHE_MB", 128),
             lambda value: zlib.compress(json.dumps(value, separators=(",", ":")).encode("utf-8"), level=1),
             lambda blob: json.loads(zlib.decompress(blob).decode("utf-8")),
             self._cache_lock,
+            on_clear=self._clear_public_aliases,
         )
         self._struct_cache = _RemoteCache(
             _remote_cache_bytes(spec, "remote_struct_cache_mb", "ZEROP_REMOTE_STRUCT_CACHE_MB", 32),
             lambda value: zlib.compress(value.encode("utf-8"), level=1),
             lambda blob: zlib.decompress(blob).decode("utf-8"),
             self._cache_lock,
+            on_clear=self._clear_public_aliases,
         )
+        self._public_query_cache = _RemoteCache(
+            _remote_cache_bytes(spec, "public_query_cache_mb", "ZEROP_PUBLIC_QUERY_CACHE_MB", 16),
+            lambda value: zlib.compress(json.dumps(value, separators=(",", ":")).encode("utf-8"), level=1),
+            lambda blob: json.loads(zlib.decompress(blob).decode("utf-8")),
+            self._cache_lock,
+            on_clear=self._clear_public_aliases,
+        )
+
+    def _clear_public_aliases(self) -> None:
+        self._public_aliases.clear()
+
+    def _clear_versioned_caches(self) -> None:
+        self._search_cache.clear()
+        self._struct_cache.clear()
+        self._public_query_cache.clear()
+        self._public_aliases.clear()
 
     def _record_index_version(self, res: dict) -> None:
         version = res.get("index_version")
@@ -1014,8 +1222,7 @@ class RemoteDatabase:
             return
         with self._cache_lock:
             if self._index_version is not None and version != self._index_version:
-                self._search_cache.clear()
-                self._struct_cache.clear()
+                self._clear_versioned_caches()
             self._index_version = version
 
     def _token(self) -> str | None:
@@ -1028,7 +1235,11 @@ class RemoteDatabase:
 
     def _request(self, method: str, path: str, *, body: dict | None = None,
                  timeout: float, want_json: bool = True):
-        headers = {"User-Agent": "zerop-web/2", "Accept": "application/json" if want_json else "text/plain"}
+        headers = {
+            "User-Agent": "zerop-web/2",
+            "Accept": "application/json" if want_json else "text/plain",
+            "Accept-Encoding": "gzip",
+        }
         tok = self._token()
         if tok:
             headers["Authorization"] = f"Bearer {tok}"
@@ -1036,40 +1247,141 @@ class RemoteDatabase:
         if body is not None:
             data = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
-        req = urllib.request.Request(self.url + path, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                raw = r.read(self.MAX_RESPONSE_BYTES + 1)
-        except urllib.error.HTTPError as e:
-            detail = ""
-            try:
-                payload = json.loads(e.read(65536).decode("utf-8", "replace"))
-                if isinstance(payload, dict) and isinstance(payload.get("detail"), str):
-                    detail = payload["detail"][:500]
-            except Exception:
-                pass
-            if e.code in (400, 404, 413, 422):
-                raise RemoteError(e.code if e.code != 422 else 400, detail or f"{self.label} rejected the request")
-            if e.code in (401, 403):
-                raise RemoteError(502, f"{self.label} backend rejected this server's credentials")
-            if e.code in (429, 503):
-                raise RemoteError(503, f"{self.label} backend is busy; please retry shortly")
-            if e.code == 504:
-                raise RemoteError(504, f"{self.label} backend timed out")
-            raise RemoteError(502, f"{self.label} backend error (HTTP {e.code})")
+            wire = self._http.request(
+                method,
+                path,
+                headers=headers,
+                body=data,
+                timeout=timeout,
+                max_wire_bytes=self.MAX_RESPONSE_BYTES,
+            )
         except (TimeoutError, OSError) as e:
             reason = getattr(e, "reason", e)
             if isinstance(reason, TimeoutError) or "timed out" in str(reason).lower():
                 raise RemoteError(504, f"{self.label} backend timed out (it may be starting up; retry in a minute)")
             raise RemoteError(502, f"{self.label} backend is unreachable")
+        except http.client.HTTPException:
+            raise RemoteError(502, f"{self.label} backend returned an invalid HTTP response")
+
+        raw = wire.body
         if len(raw) > self.MAX_RESPONSE_BYTES:
             raise RemoteError(502, f"{self.label} backend response is too large")
+        if "gzip" in wire.header("Content-Encoding").lower():
+            try:
+                with gzip.GzipFile(fileobj=io.BytesIO(raw), mode="rb") as gz:
+                    raw = gz.read(self.MAX_RESPONSE_BYTES + 1)
+            except (EOFError, OSError, zlib.error):
+                raise RemoteError(502, f"{self.label} backend returned invalid gzip data")
+        if len(raw) > self.MAX_RESPONSE_BYTES:
+            raise RemoteError(502, f"{self.label} backend response is too large")
+
+        if wire.status >= 400:
+            detail = ""
+            try:
+                payload = json.loads(raw[:65536].decode("utf-8", "replace"))
+                if isinstance(payload, dict) and isinstance(payload.get("detail"), str):
+                    detail = payload["detail"][:500]
+            except Exception:
+                pass
+            if wire.status in (400, 404, 413, 422):
+                raise RemoteError(wire.status if wire.status != 422 else 400, detail or f"{self.label} rejected the request")
+            if wire.status in (401, 403):
+                raise RemoteError(502, f"{self.label} backend rejected this server's credentials")
+            if wire.status in (429, 503):
+                raise RemoteError(503, f"{self.label} backend is busy; please retry shortly")
+            if wire.status == 504:
+                raise RemoteError(504, f"{self.label} backend timed out")
+            raise RemoteError(502, f"{self.label} backend error (HTTP {wire.status})")
         if not want_json:
             return raw.decode("utf-8", "replace")
         try:
             return json.loads(raw)
         except ValueError:
             raise RemoteError(502, f"{self.label} backend returned invalid JSON")
+
+    def search_cache_key(self, qchain: ChainInput, topk: int, exclude: str | None, mode: str) -> tuple:
+        return (
+            hashlib.sha256(qchain.pdb.encode("utf-8")).hexdigest(),
+            qchain.name,
+            mode,
+            exclude or None,
+            int(topk),
+        )
+
+    def bind_public_id(self, public_key: tuple, cache_key: tuple, query: dict | None = None) -> None:
+        """Bind a normalized public structure key to an existing remote-search cache key.
+
+        The alias itself is tiny; the optional query metadata is compressed in a separate
+        byte-budgeted cache so a pre-fetch hit can return the complete search response without
+        downloading or parsing the public structure again.
+        """
+        public_key = tuple(public_key)
+        cache_key = tuple(cache_key)
+        if not public_key or not cache_key:
+            return
+        wants_meta = isinstance(query, dict)
+        if wants_meta:
+            try:
+                stored = self._public_query_cache.put(("public-query", cache_key), dict(query))
+            except (TypeError, ValueError):
+                stored = False
+            if not stored:
+                return
+        self._public_aliases.put(public_key, (cache_key, wants_meta))
+
+    def lookup_public_id(self, public_key: tuple, alpha: float, top: int) -> dict | None:
+        """Return a cached search for a public-ID key without touching the structure source.
+
+        Aliases point at the alpha-independent wide search entry. A different operating point is
+        served only when that cached entry contains the information needed to reselect its hits
+        (or when an exact alpha entry is already present); otherwise the caller performs the
+        normal parse-and-search path so correctness is never sacrificed for a cache hit.
+        """
+        t0 = time.monotonic()
+        public_key = tuple(public_key)
+        alias = self._public_aliases.get(public_key)
+        if alias is None:
+            return None
+        if isinstance(alias, tuple) and len(alias) == 2 and isinstance(alias[1], bool):
+            cache_key, wants_meta = alias
+        else:
+            cache_key, wants_meta = alias, False
+        cache_key = tuple(cache_key)
+        alpha = float(alpha)
+        cap = max(1, min(int(top), DISPLAY_CAP))
+        exact = self._search_cache.get((*cache_key, alpha))
+        if alpha in CONFORMAL_ALPHAS:
+            value = exact if exact is not None else self._search_cache.get(cache_key)
+        else:
+            value = exact
+        if value is None:
+            self._public_aliases.discard(public_key)
+            return None
+
+        upstream_alpha, res = value
+        out = self._select_search_hits(res, alpha, cap)
+        if out is None:
+            if alpha != upstream_alpha:
+                return None
+            out = dict(res, hits=res["hits"][:cap])
+        q = out.get("query")
+        if not isinstance(q, dict):
+            q = {}
+        meta = self._public_query_cache.get(("public-query", cache_key))
+        if wants_meta and not isinstance(meta, dict):
+            self._public_aliases.discard(public_key)
+            return None
+        if isinstance(meta, dict):
+            q.update(meta)
+        out["query"] = q
+        out["cached"] = True
+        out["seconds"] = 0.0
+        timing_ms = out.get("timing_ms")
+        if not isinstance(timing_ms, dict):
+            timing_ms = out["timing_ms"] = {}
+        timing_ms["total"] = round((time.monotonic() - t0) * 1000.0, 1)
+        return out
 
     def search(self, qchain: ChainInput, top: int, topk: int, exclude: str | None, mode: str,
                alpha: float = DEFAULT_ALPHA, cache: bool = True) -> dict:
@@ -1108,13 +1420,7 @@ class RemoteDatabase:
 
     def _cached_search(self, qchain: ChainInput, topk: int, exclude: str | None, mode: str,
                        alpha: float, cap: int) -> tuple[dict | None, dict, bool]:
-        cache_key = (
-            hashlib.sha256(qchain.pdb.encode("utf-8")).hexdigest(),
-            qchain.name,
-            mode,
-            exclude,
-            topk,
-        )
+        cache_key = self.search_cache_key(qchain, topk, exclude, mode)
 
         def fetch():
             return alpha, self._fetch_search(qchain, topk, exclude, mode, alpha)
@@ -1342,11 +1648,7 @@ class FastZeroPEngine:
     @staticmethod
     def fetch_alphafold(af_id: str) -> tuple[str, str, str]:
         """Download an AlphaFold DB model by UniProt accession (``AF-...-F1`` wrappers accepted)."""
-        m = _AFDB_RE.fullmatch(normalize_structure_id(af_id))
-        if not m:
-            raise ValueError("AlphaFold / UniProt accession must look like P02185 or A0A7C5SD50")
-        acc = m.group(1).upper()
-        frag = int(m.group(2) or 1)
+        acc, frag = split_afdb_model_id(af_id)
         cached = FETCH_CACHE.get(("afdb", acc, frag))
         if cached is not None:
             return cached

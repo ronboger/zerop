@@ -7,17 +7,16 @@ real databases.json (SCOPe40 / CATH S40) to also check full-size local searches.
 from __future__ import annotations
 
 import asyncio
-import io
+import gzip
 import json
 import os
 import random
 import subprocess
 import threading
 import time
-import urllib.error
-import urllib.request
 import zlib
 from concurrent.futures import Future
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -95,6 +94,16 @@ class Upstream:
                 "seconds": 0.1,
                 "timing_ms": {"featurize": 1.0, "stage1": 1.0, "stage2": 1.0, "kernel": 1.0, "total": 3.0},
                 "query": {"L": 5, "seq": "AAAAA", "labels": ["1"]},
+                "conformal": {
+                    "alpha": body["alpha"],
+                    "by_alpha": {
+                        a: {
+                            "alpha": float(a), "sids": ["AF-P00001-F1"], "n_stage1": 1,
+                            "n_high_confidence": 1, "selection": "confident",
+                        }
+                        for a in ("0.10", "0.20")
+                    },
+                },
             }
 
         @app.get("/api/structure/{db}/{sid}")
@@ -115,14 +124,17 @@ class Upstream:
 
         self.app = app
 
-    def urlopen(self, req: urllib.request.Request, *, timeout: float):
-        if not req.full_url.startswith(self.url + "/"):
-            raise urllib.error.URLError(ConnectionRefusedError("connection refused"))
+    def pool_request(self, pool, method: str, path: str, *, headers: dict, body: bytes | None = None,
+                     timeout: float, max_wire_bytes: int):
+        from webapp.engine import _WireResponse
+
+        if pool.base_url != self.url:
+            raise ConnectionRefusedError("connection refused")
 
         async def send():
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app)) as client:
                 return await asyncio.wait_for(
-                    client.request(req.get_method(), req.full_url, headers=req.header_items(), content=req.data),
+                    client.request(method, self.url + path, headers=headers, content=body),
                     timeout,
                 )
 
@@ -130,10 +142,57 @@ class Upstream:
             res = asyncio.run(send())
         except asyncio.TimeoutError as exc:
             raise TimeoutError("upstream timed out") from exc
-        body = io.BytesIO(res.content)
-        if res.is_error:
-            raise urllib.error.HTTPError(req.full_url, res.status_code, res.reason_phrase, res.headers, body)
-        return body
+        return _WireResponse(res.status_code, res.reason_phrase, list(res.headers.items()), res.content)
+
+
+# --------------------------------------------------------------------------- wire-level HTTP server
+class _WireHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def setup(self):
+        super().setup()
+        with self.server.lock:
+            self.server.connections += 1
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def do_GET(self):
+        with self.server.lock:
+            self.server.requests.append((self.path, self.headers.get("Accept-Encoding")))
+            count = len(self.server.requests)
+        payload = {"ok": True, "path": self.path, "request_n": count, "blob": "abcdef" * 512}
+        raw = json.dumps(payload, separators=(",", ":")).encode()
+        gzipped = self.path == "/gzip"
+        if gzipped:
+            raw = gzip.compress(raw)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        if gzipped:
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+        if self.path == "/drop":
+            # Close without advertising Connection: close, emulating an idle-timeout race.
+            self.close_connection = True
+
+
+@pytest.fixture()
+def wire_server():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _WireHandler)
+    server.daemon_threads = True
+    server.lock = threading.Lock()
+    server.requests = []
+    server.connections = 0
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
 
 
 # --------------------------------------------------------------------------- fixtures
@@ -152,8 +211,14 @@ def mini_db(tmp_path_factory) -> Path:
 
 @pytest.fixture()
 def upstream(monkeypatch):
+    from webapp import engine as web_engine
+
     u = Upstream()
-    monkeypatch.setattr(urllib.request, "urlopen", u.urlopen)
+
+    def request(pool, method, path, **kwargs):
+        return u.pool_request(pool, method, path, **kwargs)
+
+    monkeypatch.setattr(web_engine._KeepAliveHTTPPool, "request", request)
     yield u
     u.release.set()
 
@@ -378,12 +443,84 @@ def _start_requests(count, call):
     return results
 
 
+def _wire_response(payload, *, status: int = 200, reason: str = "OK"):
+    from webapp.engine import _WireResponse
+
+    if isinstance(payload, bytes):
+        body = payload
+        content_type = "text/plain"
+    else:
+        body = json.dumps(payload).encode()
+        content_type = "application/json"
+    return _WireResponse(status, reason, [("content-type", content_type)], body)
+
+
 def _mock_remote_http(monkeypatch, handler):
     from unittest.mock import Mock
+    from webapp import engine as web_engine
 
-    urlopen = Mock(side_effect=handler)
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
-    return urlopen
+    def call(method, path, *, headers, body=None, timeout, max_wire_bytes):
+        return handler(method, path, headers=headers, body=body, timeout=timeout)
+
+    request = Mock(side_effect=call)
+    monkeypatch.setattr(web_engine._KeepAliveHTTPPool, "request", request)
+    return request
+
+
+def test_remote_gzip_response_is_decoded(wire_server):
+    from webapp.engine import RemoteDatabase
+
+    rdb = RemoteDatabase(dict(
+        id="remote_db", label="Remote DB", kind="afdb",
+        remote_url=f"http://127.0.0.1:{wire_server.server_port}", remote_db="upstream_db",
+    ))
+    expected = {"ok": True, "path": "/gzip", "request_n": 1, "blob": "abcdef" * 512}
+    assert rdb._request("GET", "/gzip", timeout=2) == expected
+    assert wire_server.requests == [("/gzip", "gzip")]
+
+
+def test_remote_gzip_response_cap_is_applied_after_decompression(monkeypatch):
+    from webapp.engine import RemoteDatabase, RemoteError, _WireResponse
+
+    rdb = RemoteDatabase(dict(
+        id="remote_db", label="Remote DB", kind="afdb",
+        remote_url="http://127.0.0.1:9", remote_db="upstream_db",
+    ))
+    payload = json.dumps({"blob": "x" * 8192}, separators=(",", ":")).encode()
+    wire = _WireResponse(
+        200, "OK", [("content-type", "application/json"), ("content-encoding", "gzip")], gzip.compress(payload),
+    )
+
+    def request(method, path, **kwargs):
+        return wire
+
+    monkeypatch.setattr(rdb._http, "request", request)
+    monkeypatch.setattr(rdb, "MAX_RESPONSE_BYTES", 1024)
+    with pytest.raises(RemoteError, match="response is too large") as exc:
+        rdb._request("GET", "/api/search", timeout=2)
+    assert exc.value.status == 502
+
+
+def test_remote_keep_alive_reuses_connection_and_retries_stale_socket(wire_server):
+    from webapp.engine import RemoteDatabase
+
+    rdb = RemoteDatabase(dict(
+        id="remote_db", label="Remote DB", kind="afdb",
+        remote_url=f"http://127.0.0.1:{wire_server.server_port}", remote_db="upstream_db",
+    ))
+    assert rdb._request("GET", "/one", timeout=2)["path"] == "/one"
+    assert rdb._request("GET", "/two", timeout=2)["path"] == "/two"
+    assert wire_server.connections == 1
+    assert wire_server.requests == [("/one", "gzip"), ("/two", "gzip")]
+
+    assert rdb._request("GET", "/drop", timeout=2)["path"] == "/drop"
+    assert wire_server.connections == 1
+    assert rdb._request("GET", "/after-drop", timeout=2)["path"] == "/after-drop"
+    assert wire_server.connections == 2
+    assert [path for path, _ in wire_server.requests] == ["/one", "/two", "/drop", "/after-drop"]
+
+    assert rdb._request("GET", "/after-drop-2", timeout=2)["path"] == "/after-drop-2"
+    assert wire_server.connections == 2
 
 
 @pytest.mark.parametrize(("limit", "alpha"), [("0", 0.10), ("128", 0.10), ("128", 0.20)])
@@ -391,12 +528,12 @@ def test_remote_search_single_flight(monkeypatch, limit, alpha):
     monkeypatch.setenv("ZEROP_REMOTE_SEARCH_CACHE_MB", limit)
     followers = _observe_followers(monkeypatch, 7)
 
-    def respond(req, **kwargs):
-        assert req.get_method() == "POST" and req.full_url.endswith("/api/search")
-        assert json.loads(req.data)["alpha"] == alpha
+    def respond(method, path, *, body, **kwargs):
+        assert method == "POST" and path == "/api/search"
+        assert json.loads(body)["alpha"] == alpha
         assert followers.wait(5)
         time.sleep(0.1)
-        return io.BytesIO(json.dumps(_remote_search_payload()).encode())
+        return _wire_response(_remote_search_payload())
 
     post = _mock_remote_http(monkeypatch, respond)
     rdb, _ = _direct_remote_db(monkeypatch)
@@ -513,11 +650,11 @@ def test_remote_structure_single_flight(monkeypatch, limit):
     followers = _observe_followers(monkeypatch, 4)
     text = _direct_remote_chain().pdb
 
-    def respond(req, **kwargs):
-        assert req.get_method() == "GET" and req.full_url.endswith("/api/structure/upstream_db/AF-P00001-F1")
+    def respond(method, path, **kwargs):
+        assert method == "GET" and path == "/api/structure/upstream_db/AF-P00001-F1"
         assert followers.wait(5)
         time.sleep(0.1)
-        return io.BytesIO(text.encode())
+        return _wire_response(text.encode())
 
     get = _mock_remote_http(monkeypatch, respond)
     rdb, _ = _direct_remote_db(monkeypatch)
@@ -539,11 +676,11 @@ def test_remote_single_flight_propagates_http_error_and_retries(monkeypatch, ope
     ch = _direct_remote_chain()
     payload = json.dumps(_remote_search_payload()).encode() if operation == "search" else ch.pdb.encode()
 
-    def flaky(req, **kwargs):
+    def flaky(method, path, **kwargs):
         if upstream.call_count == 1:
             assert followers.wait(5)
-            raise urllib.error.HTTPError(req.full_url, 503, "busy", {}, io.BytesIO(b"{}"))
-        return io.BytesIO(payload)
+            return _wire_response(b"{}", status=503, reason="busy")
+        return _wire_response(payload)
 
     upstream = _mock_remote_http(monkeypatch, flaky)
     rdb, _ = _direct_remote_db(monkeypatch)
@@ -697,6 +834,68 @@ def test_remote_index_version_change_clears_both_caches(monkeypatch, cache):
     assert request.call_count == (8 if cache else 9)
 
 
+def test_remote_index_version_change_clears_public_id_alias(monkeypatch):
+    version = "v1"
+    ch = _direct_remote_chain()
+
+    def respond(method, path, **kwargs):
+        return dict(_remote_search_payload(), index_version=version)
+
+    rdb, request = _direct_remote_db(monkeypatch, respond)
+    first = rdb.search(ch, 10, 20, "first", "3d", alpha=0.10)
+    public_key = ("pdb", "5XWY", "", "3d", True, 20)
+    cache_key = rdb.search_cache_key(ch, 20, "first", "3d")
+    rdb.bind_public_id(public_key, cache_key, query=first["query"])
+    assert rdb.lookup_public_id(public_key, 0.10, 10)["cached"] is True
+    assert len(rdb._public_aliases._data) == 1
+
+    version = "v2"
+    assert rdb.search(ch, 10, 20, "other", "3d", alpha=0.10)["index_version"] == "v2"
+    assert len(rdb._public_aliases._data) == 0
+    assert rdb.lookup_public_id(public_key, 0.10, 10) is None
+
+
+def test_remote_any_cache_clear_clears_public_id_alias():
+    from webapp.engine import RemoteDatabase
+
+    rdb = RemoteDatabase(dict(
+        id="remote_db", label="Remote DB", kind="afdb",
+        remote_url="http://127.0.0.1:9", remote_db="upstream_db",
+    ))
+    public_key = ("pdb", "5XWY", "", "3d", True, 20)
+    for cache_name in ("_search_cache", "_struct_cache", "_public_query_cache"):
+        rdb.bind_public_id(public_key, ("cache-key",), query={"pdb": "ATOM", "kind": "pdb"})
+        assert len(rdb._public_aliases._data) == 1
+        getattr(rdb, cache_name).clear()
+        assert len(rdb._public_aliases._data) == 0
+
+
+def test_remote_public_id_alias_expires_after_24_hours(monkeypatch):
+    from types import SimpleNamespace
+    from webapp import engine
+
+    now = 100.0
+    monkeypatch.setattr(engine, "time", SimpleNamespace(monotonic=lambda: now))
+    ch = _direct_remote_chain()
+
+    def respond(method, path, **kwargs):
+        return _remote_search_payload()
+
+    rdb, request = _direct_remote_db(monkeypatch, respond)
+    first = rdb.search(ch, 10, 20, None, "3d", alpha=0.10)
+    public_key = ("pdb", "5XWY", "", "3d", True, 20)
+    cache_key = rdb.search_cache_key(ch, 20, None, "3d")
+    rdb.bind_public_id(public_key, cache_key, query=first["query"])
+    assert rdb._public_aliases.ttl_s == 86400.0
+
+    now += 86399.0
+    assert rdb._public_aliases.get(public_key) is not None
+    assert rdb.lookup_public_id(public_key, 0.10, 10) is not None
+    now += 1.0
+    assert rdb._public_aliases.get(public_key) is None
+    assert rdb.lookup_public_id(public_key, 0.10, 10) is None
+
+
 @pytest.mark.parametrize("operation", ["search", "structure"])
 def test_remote_index_change_prevents_older_flights_from_refilling_cache(monkeypatch, operation):
     ch = _direct_remote_chain()
@@ -788,6 +987,102 @@ def test_search_endpoint_cache_policy(client, monkeypatch, db):
         assert response.status_code == 200, response.text
         assert response.json()["query"]["kind"] == kind
         assert search.call_args.kwargs["cache"] is (kind != "file")
+
+
+def test_public_search_key_normalizes_pdb_afdb_and_chains():
+    from webapp.server import _public_search_key
+
+    def key(structure_id="", pdb_id="", af_id="", chain=""):
+        return _public_search_key(structure_id, pdb_id, af_id, chain, "3d", True, 200)
+
+    assert key(structure_id=" 5xwy ") == ("pdb", "5XWY", "", "3d", True, 200)
+    assert key(structure_id="https://www.rcsb.org/structure/6E9E") == ("pdb", "6E9E", "", "3d", True, 200)
+    assert key(structure_id="6E9E:a") == ("pdb", "6E9E", "a", "3d", True, 200)
+    assert key(structure_id="6E9E:A", chain="B") == ("pdb", "6E9E", "B", "3d", True, 200)
+    assert key(pdb_id="4oo8_D") == ("pdb", "4OO8", "D", "3d", True, 200)
+    for raw in ("A0A7C5SD50", "af-a0a7c5sd50-f1-model_v4", "https://alphafold.ebi.ac.uk/entry/A0A7C5SD50"):
+        assert key(structure_id=raw) == ("afdb", "A0A7C5SD50", "", "3d", True, 200)
+        assert key(af_id=raw) == ("afdb", "A0A7C5SD50", "", "3d", True, 200)
+    assert key(structure_id="AF-A0A7C5SD50-F2-model_v4") == ("afdb", "A0A7C5SD50-F2", "", "3d", True, 200)
+    assert key(structure_id="not an id") is None
+    assert key() is None
+
+
+def test_remote_public_id_alias_prefetch_skips_source_fetch_and_backend(client, upstream, monkeypatch):
+    from unittest.mock import Mock
+    from webapp.engine import FastZeroPEngine
+    from webapp.server import GuardMiddleware
+
+    engine = next(m.kwargs["engine"] for m in client.app.user_middleware if m.cls is GuardMiddleware)
+    rdb = engine.get_remote("remote_db")
+    text = PDBS[0].read_text()
+    fetch_pdb = Mock(side_effect=lambda _: (text, "5xwy.pdb"))
+    monkeypatch.setattr(FastZeroPEngine, "fetch_pdb", staticmethod(fetch_pdb))
+    upstream.calls.clear()
+
+    def search_calls():
+        return [c for c in upstream.calls if c["path"] == "/api/search"]
+
+    first = client.post("/api/search", data=dict(db="remote_db", structure_id="5XWY", alpha="0.10"))
+    assert first.status_code == 200, first.text
+    assert first.json()["cached"] is False
+    assert fetch_pdb.call_count == 1
+    assert len(search_calls()) == 1
+    assert len(rdb._public_aliases._data) == 1
+
+    second = client.post("/api/search", data=dict(db="remote_db", structure_id="5XWY", alpha="0.10"))
+    assert second.status_code == 200, second.text
+    assert second.json()["cached"] is True
+    assert second.json()["query"]["kind"] == "pdb"
+    assert second.json()["query"]["id"] == "5XWY"
+    assert "ATOM" in second.json()["query"]["pdb"] and second.json()["query"]["L"] > 50
+    assert fetch_pdb.call_count == 1 and len(search_calls()) == 1
+
+    narrower = client.post("/api/search", data=dict(db="remote_db", structure_id="5XWY", alpha="0.20"))
+    assert narrower.status_code == 200, narrower.text
+    assert narrower.json()["cached"] is True
+    assert narrower.json()["conformal"]["alpha"] == pytest.approx(0.20)
+    assert [h["sid"] for h in narrower.json()["hits"]] == [h["sid"] for h in second.json()["hits"]]
+    assert fetch_pdb.call_count == 1 and len(search_calls()) == 1
+
+    upload = client.post("/api/search", files=_upload(PDBS[0]), data=dict(db="remote_db", alpha="0.10"))
+    assert upload.status_code == 200, upload.text
+    assert upload.json()["cached"] is False
+    assert len(search_calls()) == 2
+    assert search_calls()[-1]["body"]["no_cache"] is True
+    assert len(rdb._public_aliases._data) == 1
+    assert fetch_pdb.call_count == 1
+
+    again = client.post("/api/search", data=dict(db="remote_db", structure_id="5XWY", alpha="0.20"))
+    assert again.status_code == 200 and again.json()["cached"] is True
+    assert len(search_calls()) == 2 and fetch_pdb.call_count == 1
+
+
+def test_remote_public_id_alias_normalizes_afdb_spellings(client, upstream, monkeypatch):
+    from unittest.mock import Mock
+    from webapp.engine import FastZeroPEngine
+
+    text = PDBS[1].read_text()
+    fetch_af = Mock(side_effect=lambda _: (text, "AF-P02185.pdb", "P02185"))
+    monkeypatch.setattr(FastZeroPEngine, "fetch_alphafold", staticmethod(fetch_af))
+    upstream.calls.clear()
+
+    first = client.post(
+        "/api/search",
+        data=dict(db="remote_db", structure_id="AF-P02185-F1-model_v4", alpha="0.10"),
+    )
+    assert first.status_code == 200, first.text
+    assert first.json()["cached"] is False
+    assert fetch_af.call_count == 1
+    assert len(upstream.calls) == 1
+
+    second = client.post("/api/search", data=dict(db="remote_db", af_id="p02185", alpha="0.20"))
+    assert second.status_code == 200, second.text
+    assert second.json()["cached"] is True
+    assert second.json()["query"]["kind"] == "afdb"
+    assert second.json()["query"]["id"] == "AF-P02185"
+    assert fetch_af.call_count == 1
+    assert len(upstream.calls) == 1
 
 
 def test_local_search_still_works(client, upstream):
