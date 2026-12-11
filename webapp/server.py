@@ -819,7 +819,9 @@ def create_app(engine: FastZeroPEngine, static_dir: str | Path) -> FastAPI:
                     )
                 _release_local_slot(request)
                 try:
-                    res = await asyncio.to_thread(rdb.search, ch, top, topk, exclude, mode, alpha_v)
+                    res = await asyncio.to_thread(
+                        rdb.search, ch, top, topk, exclude, mode, alpha_v, cache=(src["kind"] != "file"),
+                    )
                 except RemoteError as e:
                     raise HTTPException(e.status, e.detail)
                 res["query"].update(shown(ch, src))
@@ -834,7 +836,9 @@ def create_app(engine: FastZeroPEngine, static_dir: str | Path) -> FastAPI:
             top = max(1, min(int(top), DISPLAY_CAP))
             exclude = src["id"] if src.get("kind") == "gallery" and src.get("db") == g.id and exclude_self else None
             try:
-                res = await asyncio.to_thread(engine.search, ch, g.id, top, None, exclude, mode, False, alpha_v)
+                res = await asyncio.to_thread(
+                    engine.search, ch, g.id, top, None, exclude, mode, False, alpha_v, cache=(src["kind"] != "file"),
+                )
             except ValueError as e:
                 raise HTTPException(400, str(e))
             res["query"].update(shown(ch, src))

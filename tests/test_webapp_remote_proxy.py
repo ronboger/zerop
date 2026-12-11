@@ -10,11 +10,13 @@ import asyncio
 import io
 import json
 import os
+import random
 import subprocess
 import threading
 import time
 import urllib.error
 import urllib.request
+import zlib
 from concurrent.futures import Future
 from pathlib import Path
 
@@ -384,9 +386,9 @@ def _mock_remote_http(monkeypatch, handler):
     return urlopen
 
 
-@pytest.mark.parametrize(("limit", "alpha"), [("0", 0.10), ("256", 0.10), ("256", 0.20)])
+@pytest.mark.parametrize(("limit", "alpha"), [("0", 0.10), ("128", 0.10), ("128", 0.20)])
 def test_remote_search_single_flight(monkeypatch, limit, alpha):
-    monkeypatch.setenv("ZEROP_REMOTE_SEARCH_CACHE_MAX", limit)
+    monkeypatch.setenv("ZEROP_REMOTE_SEARCH_CACHE_MB", limit)
     followers = _observe_followers(monkeypatch, 7)
 
     def respond(req, **kwargs):
@@ -419,6 +421,35 @@ def test_remote_search_single_flight(monkeypatch, limit, alpha):
     assert again["query"]["labels"][0] == "1"
     assert again["timing_ms"]["kernel"] == 2400.0
     assert post.call_count == (2 if limit == "0" else 1)
+
+
+def test_remote_uncached_searches_bypass_retention_and_single_flight(monkeypatch):
+    entered = threading.Barrier(2)
+
+    def respond(method, path, *, body, timeout):
+        payload = _remote_search_payload()
+        if body.get("no_cache") is True:
+            entered.wait(timeout=5)
+            payload["hits"][0]["sid"] = "upload-hit"
+        return payload
+
+    rdb, request = _direct_remote_db(monkeypatch, respond)
+    ch = _direct_remote_chain()
+
+    def search(cache):
+        return rdb.search(ch, 10, 20, None, "3d", cache=cache)
+
+    for public_cached in (False, True):
+        uploads = _start_requests(2, lambda _: search(False))
+        for future in uploads:
+            result = future.result(timeout=10)
+            assert result["hits"][0]["sid"] == "upload-hit"
+            assert result["cached"] is False
+        public = search(True)
+        assert public["hits"][0]["sid"] == "AF-P00001-F1"
+        assert public["cached"] is public_cached
+
+    assert ["no_cache" in call.kwargs["body"] for call in request.call_args_list] == [True, True, False, True, True]
 
 
 def test_remote_search_single_flight_reselects_alpha_and_top(monkeypatch):
@@ -476,9 +507,9 @@ def test_remote_search_single_flight_reselects_alpha_and_top(monkeypatch):
     assert post.call_count == 1
 
 
-@pytest.mark.parametrize("limit", ["0", "512"])
+@pytest.mark.parametrize("limit", ["0", "32"])
 def test_remote_structure_single_flight(monkeypatch, limit):
-    monkeypatch.setenv("ZEROP_REMOTE_STRUCT_CACHE_MAX", limit)
+    monkeypatch.setenv("ZEROP_REMOTE_STRUCT_CACHE_MB", limit)
     followers = _observe_followers(monkeypatch, 4)
     text = _direct_remote_chain().pdb
 
@@ -535,39 +566,173 @@ def test_remote_single_flight_propagates_http_error_and_retries(monkeypatch, ope
 
 
 @pytest.mark.parametrize(("values", "expected"), [
-    ((None, None), (256, 512)),
-    ((" 3 ", "4"), (3, 4)),
+    ((None, None), (128, 32)),
+    ((" 3 ", "1.5"), (3, 1.5)),
     (("0", "0"), (0, 0)),
-    (("-10", "-1"), (0, 0)),
-    (("invalid", "1.5"), (256, 512)),
+    (("-10", "-1"), (128, 32)),
+    (("invalid", "nan"), (128, 32)),
+    (("inf", "1e3000"), (128, 32)),
 ])
 def test_remote_cache_env_limits(monkeypatch, values, expected):
-    for name, value in zip(("ZEROP_REMOTE_SEARCH_CACHE_MAX", "ZEROP_REMOTE_STRUCT_CACHE_MAX"), values):
+    for name, value in zip(("ZEROP_REMOTE_SEARCH_CACHE_MB", "ZEROP_REMOTE_STRUCT_CACHE_MB"), values):
         if value is None:
             monkeypatch.delenv(name, raising=False)
         else:
             monkeypatch.setenv(name, value)
     rdb, _ = _direct_remote_db(monkeypatch)
-    assert (rdb.remote_cache_size, rdb.remote_struct_cache_size) == expected
+    assert (rdb._search_cache.max_bytes, rdb._struct_cache.max_bytes) == tuple(
+        int(mb * 1024 * 1024) for mb in expected
+    )
 
 
-def test_remote_cache_limits_evict_least_recently_used(monkeypatch):
-    monkeypatch.setenv("ZEROP_REMOTE_SEARCH_CACHE_MAX", "2")
-    monkeypatch.setenv("ZEROP_REMOTE_STRUCT_CACHE_MAX", "invalid")
+@pytest.mark.parametrize("operation", ["search", "structure"])
+def test_remote_cache_charges_compressed_bytes_and_skips_oversized_entries(monkeypatch, operation):
+    ch = _direct_remote_chain()
+    small = ch.pdb * 32
+    oversized = random.Random(0).randbytes(4096).hex()
+    payload = _remote_search_payload()
+    payload["query"]["pdb"] = small
+
+    def respond(method, path, *, body=None, **kwargs):
+        if method == "POST":
+            result = _remote_search_payload()
+            result["query"]["pdb"] = oversized if body["exclude"] == "large" else small
+            return result
+        return oversized if path.endswith("/large") else small
+
+    if operation == "search":
+        payload.update(db="remote_db", db_label="Remote DB", backend="remote")
+        payload["hits"][0]["high_confidence"] = True
+        raw = json.dumps((0.10, payload), separators=(",", ":")).encode("utf-8")
+        env = "ZEROP_REMOTE_SEARCH_CACHE_MB"
+    else:
+        raw = small.encode("utf-8")
+        env = "ZEROP_REMOTE_STRUCT_CACHE_MB"
+    blob = zlib.compress(raw, level=1)
+    monkeypatch.setenv(env, str(2 * len(blob) / (1024 * 1024)))
+
+    rdb, request = _direct_remote_db(monkeypatch, respond)
+    cache = rdb._search_cache if operation == "search" else rdb._struct_cache
+
+    def call(sid):
+        if operation == "search":
+            return rdb.search(ch, 10, 20, sid, "3d")["query"]["pdb"]
+        return rdb.structure_pdb(sid)
+
+    assert [call(sid) for sid in ("a", "b", "a")] == [small] * 3
+    assert request.call_count == 2
+    assert [entry[1] for entry in cache._data.values()] == [blob, blob]
+    assert cache._bytes == cache.max_bytes == 2 * len(blob)
+    assert call("large") == call("large") == oversized
+    assert cache._bytes == 2 * len(blob)
+    assert [call(sid) for sid in ("c", "a")] == [small] * 2
+    assert request.call_count == 5
+    assert call("b") == small
+    assert request.call_count == 6
+    assert cache._bytes == 2 * len(blob)
+
+
+def test_remote_search_and_structure_caches_expire_after_24_hours(monkeypatch):
+    from types import SimpleNamespace
+    from webapp import engine
+
+    now = 100.0
+    monkeypatch.setattr(engine, "time", SimpleNamespace(monotonic=lambda: now))
     ch = _direct_remote_chain()
 
     def respond(method, path, **kwargs):
         return _remote_search_payload() if method == "POST" else ch.pdb
 
-    rdb, request = _direct_remote_db(monkeypatch, respond, remote_cache_size=1, remote_struct_cache_size=2)
-    assert (rdb.remote_cache_size, rdb.remote_struct_cache_size) == (2, 2)
-    for call in (lambda sid: rdb.search(ch, 10, 20, sid, "3d"), rdb.structure_pdb):
-        request.reset_mock()
-        for sid in ("a", "b", "a", "c", "a"):
-            call(sid)
-        assert request.call_count == 3
-        call("b")
-        assert request.call_count == 4
+    rdb, request = _direct_remote_db(monkeypatch, respond)
+
+    def search():
+        return rdb.search(ch, 10, 20, None, "3d")
+
+    assert search()["cached"] is False
+    assert rdb.structure_pdb("domain") == ch.pdb
+    now += 86399.0
+    assert search()["cached"] is True
+    assert rdb.structure_pdb("domain") == ch.pdb
+    assert request.call_count == 2
+    now += 1.0
+    assert search()["cached"] is False
+    assert rdb.structure_pdb("domain") == ch.pdb
+    assert request.call_count == 4
+    for cache in (rdb._search_cache, rdb._struct_cache):
+        assert cache.ttl_s == 86400.0
+        assert len(cache._data) == 1
+        assert cache._bytes == len(next(iter(cache._data.values()))[1])
+
+
+@pytest.mark.parametrize("cache", [True, False])
+def test_remote_index_version_change_clears_both_caches(monkeypatch, cache):
+    version = None
+    ch = _direct_remote_chain()
+
+    def respond(method, path, **kwargs):
+        if method == "POST":
+            return dict(_remote_search_payload(), index_version=version)
+        return f"structure at {version}"
+
+    rdb, request = _direct_remote_db(monkeypatch, respond)
+
+    def search(key, **kwargs):
+        return rdb.search(ch, 10, 20, key, "3d", **kwargs)
+
+    assert rdb.structure_pdb("domain") == "structure at None"
+    assert search("first")["cached"] is False
+    for version in ("v1", "", 123):
+        assert search(f"key-{version}")["index_version"] == version
+        assert rdb._index_version == "v1"
+        assert search("first")["cached"] is True
+        assert rdb.structure_pdb("domain") == "structure at None"
+    assert request.call_count == 5
+    version = "v2"
+    assert search("new", cache=cache)["index_version"] == version
+    assert rdb._index_version == version
+    assert rdb._struct_cache._bytes == 0
+    assert search("new")["cached"] is cache
+    assert search("first")["cached"] is False
+    assert rdb.structure_pdb("domain") == "structure at v2"
+    assert request.call_count == (8 if cache else 9)
+
+
+@pytest.mark.parametrize("operation", ["search", "structure"])
+def test_remote_index_change_prevents_older_flights_from_refilling_cache(monkeypatch, operation):
+    ch = _direct_remote_chain()
+    version = "v1"
+    entered, release = threading.Event(), threading.Event()
+
+    def respond(method, path, *, body=None, **kwargs):
+        current_version = version
+        if (method == "GET" or body["exclude"] == "older") and current_version == "v1":
+            entered.set()
+            assert release.wait(5)
+        if method == "GET":
+            return current_version
+        return dict(_remote_search_payload(), index_version=current_version)
+
+    rdb, request = _direct_remote_db(monkeypatch, respond)
+
+    def search(key):
+        return rdb.search(ch, 10, 20, key, "3d")["index_version"]
+
+    def call(_):
+        return search("older") if operation == "search" else rdb.structure_pdb("domain")
+
+    assert search("first") == "v1"
+    older, = _start_requests(1, call)
+    try:
+        assert entered.wait(5)
+        version = "v2"
+        assert search("refresh") == "v2"
+        assert call(0) == "v2"
+    finally:
+        release.set()
+    assert older.result(timeout=5) == "v1"
+    assert call(0) == "v2"
+    assert search("refresh") == "v2"
+    assert request.call_count == 4
 
 
 def test_info_and_databases_list_remote(client):
@@ -595,12 +760,34 @@ def test_remote_search_is_forwarded(client, upstream):
     assert body["top"] == 200 and body["topk"] == 200          # same clamping as local search
     assert body["alpha"] == pytest.approx(0.10)                # conformal risk level (default)
     assert body["mode"] == "3d" and body["exclude"] is None
+    assert body["no_cache"] is True
     assert "ATOM" in body["query"]["pdb"] and body["query"]["name"] == "query"
     # Response presented under the local id/label so /api/structure/{db}/... routes back here
     assert res["db"] == "remote_db" and res["db_label"] == "Remote DB (2.0M)" and res["db_kind"] == "afdb"
     assert res["hits"][0]["sid"] == "AF-P00001-F1"
     assert res["query"]["kind"] == "file" and res["query"]["pdb"].count("ATOM") > 10
     assert res["query"]["L"] > 50
+
+
+@pytest.mark.parametrize("db", ["mini", "remote_db"])
+def test_search_endpoint_cache_policy(client, monkeypatch, db):
+    from unittest.mock import Mock
+    from webapp.server import GuardMiddleware
+
+    engine = next(m.kwargs["engine"] for m in client.app.user_middleware if m.cls is GuardMiddleware)
+    text = PDBS[0].read_text()
+    monkeypatch.setattr(engine, "fetch_pdb", lambda _: (text, "5xwy.pdb"))
+    monkeypatch.setattr(engine, "fetch_alphafold", lambda _: (text, "AF-P02185.pdb", "P02185"))
+    backend = engine if db == "mini" else engine.get_remote(db)
+    search = Mock(wraps=backend.search)
+    monkeypatch.setattr(backend, "search", search)
+
+    for kind, structure_id in (("file", ""), ("pdb", "5XWY"), ("afdb", "P02185")):
+        files = _upload(PDBS[0]) if kind == "file" else None
+        response = client.post("/api/search", data=dict(db=db, structure_id=structure_id), files=files)
+        assert response.status_code == 200, response.text
+        assert response.json()["query"]["kind"] == kind
+        assert search.call_args.kwargs["cache"] is (kind != "file")
 
 
 def test_local_search_still_works(client, upstream):
@@ -900,8 +1087,10 @@ def test_index_svgs_have_explicit_size():
     assert 'id="lg-q-btn"' in html and 'id="lg-t-btn"' in html and html.count('aria-pressed="true"') >= 2
 
 
-def test_search_cache_and_alpha_cutoffs(client):
-    from webapp.engine import CONFORMAL_STAGE1_LAMBDA
+def test_search_cache_and_alpha_cutoffs(client, monkeypatch):
+    from webapp.engine import CONFORMAL_STAGE1_LAMBDA, FastZeroPEngine
+
+    monkeypatch.setattr(FastZeroPEngine, "fetch_pdb", staticmethod(lambda _: (PDBS[2].read_text(), "5xwy.pdb")))
 
     lam = CONFORMAL_STAGE1_LAMBDA["scope"]["Fold"]
     r1 = client.post("/api/search", files=_upload(PDBS[2]), data=dict(db="mini", alpha="0.10")).json()
@@ -911,19 +1100,42 @@ def test_search_cache_and_alpha_cutoffs(client):
     assert set(cp["n_passing_by_alpha"]) == {"0.10", "0.20"}
     assert cp["n_passing_by_alpha"]["0.20"] <= cp["n_passing_by_alpha"]["0.10"] == cp["n_conformal"]
     assert all("stage1_score" in h for h in r1["hits"])
-    # Same query again -> served from the engine LRU cache
-    t0 = time.monotonic()
-    r2 = client.post("/api/search", files=_upload(PDBS[2]), data=dict(db="mini", alpha="0.10")).json()
-    assert r2["cached"] is True and [h["sid"] for h in r2["hits"]] == [h["sid"] for h in r1["hits"]]
-    assert time.monotonic() - t0 < 2.0
-    # Switching alpha reuses the wide run and matches what the client derives from by_alpha
-    r3 = client.post("/api/search", files=_upload(PDBS[2]), data=dict(db="mini", alpha="0.20")).json()
+    r2 = client.post("/api/search", data=dict(db="mini", structure_id="5XWY", alpha="0.10")).json()
+    assert r2["cached"] is False and [h["sid"] for h in r2["hits"]] == [h["sid"] for h in r1["hits"]]
+    r3 = client.post("/api/search", data=dict(db="mini", structure_id="5XWY", alpha="0.20")).json()
     assert r3["cached"] is True and r3["conformal"]["alpha"] == pytest.approx(0.20)
     assert [h["sid"] for h in r3["hits"]] == cp["by_alpha"]["0.20"]["sids"]
     pool = {h["sid"] for h in r1["hits"] + r1["extra_hits"]}
     assert set(cp["by_alpha"]["0.20"]["sids"]) <= pool
     for h in r3["hits"]:
         assert h["conformal_pass"] == h["conformal_pass_by_alpha"]["0.20"]
+    r4 = client.post("/api/search", files=_upload(PDBS[2]), data=dict(db="mini", alpha="0.20")).json()
+    assert r4["cached"] is False
+    for key in ("hits", "extra_hits", "conformal"):
+        assert r4[key] == r3[key]
+
+
+def test_local_uncached_searches_run_independently_with_or_without_a_cache_hit(mini_db, monkeypatch):
+    from webapp.engine import FastZeroPEngine, parse_chain_text
+
+    engine = FastZeroPEngine([dict(id="mini", label="Mini", kind="scope", prefix=str(mini_db))], BINARY, threads=1)
+    ch = parse_chain_text(PDBS[0].read_text(), PDBS[0].name, None, "query")
+    run = engine._search_wide
+    entered = threading.Barrier(2)
+    concurrent = False
+
+    def search_wide(*args):
+        if concurrent:
+            entered.wait(timeout=5)
+        return run(*args)
+
+    monkeypatch.setattr(engine, "_search_wide", search_wide)
+    for public_cached in (False, True):
+        concurrent = True
+        uploads = _start_requests(2, lambda _: engine.search(ch, "mini", cache=False))
+        assert all(future.result(timeout=10)["cached"] is False for future in uploads)
+        concurrent = False
+        assert engine.search(ch, "mini")["cached"] is public_cached
 
 
 def test_select_conformal_hits_borderline():

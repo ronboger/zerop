@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import bisect
 import collections
-import copy
 import functools
 import gzip
 import hashlib
@@ -303,7 +302,7 @@ def _kabsch(P: np.ndarray, Q: np.ndarray):
     H = (P - pc).T @ (Q - qc)
     U, _, Vt = np.linalg.svd(H)
     d = np.sign(np.linalg.det(Vt.T @ U.T))
-    R = Vt.T @ np.diag([1.0, 1.0, d]) @ U.T
+    R = (Vt.T * [1.0, 1.0, d]) @ U.T
     return R, qc - R @ pc
 
 
@@ -853,51 +852,101 @@ class RemoteError(Exception):
         self.detail = detail
 
 
-class _RemoteCache(_TTLCache):
-    """Volatile LRU that shares an active fetch among callers for the same key."""
+class _RemoteCache:
+    """Byte-budgeted LRU of compressed responses with single-flight fetches."""
 
-    def __init__(self, maxsize: int, ttl_s: float = math.inf):
-        super().__init__(maxsize, ttl_s)
+    def __init__(self, max_bytes: int, encode, decode, lock):
+        self.max_bytes = max_bytes
+        self.ttl_s = 86400.0
+        self._encode = encode
+        self._decode = decode
+        self._lock = lock
+        self._data: collections.OrderedDict[tuple, tuple[float, bytes]] = collections.OrderedDict()
+        self._bytes = 0
         self._flights: dict[tuple, Future] = {}
 
-    def get_or_fetch(self, key: tuple, fetch, *, cache_if=None):
-        with self._lock:
-            hit = self._get_locked(key)
-            if hit is not None:
-                return hit, True
-            flight = self._flights.get(key)
-            leader = flight is None
-            if leader:
-                flight = self._flights[key] = Future()
+    def _get_locked(self, key: tuple) -> bytes | None:
+        entry = self._data.get(key)
+        if entry is None:
+            return None
+        stored_at, blob = entry
+        if time.monotonic() - stored_at >= self.ttl_s:
+            del self._data[key]
+            self._bytes -= len(blob)
+            return None
+        self._data.move_to_end(key)
+        return blob
 
+    def get(self, key: tuple):
+        with self._lock:
+            blob = self._get_locked(key)
+        return None if blob is None else self._decode(blob)
+
+    def _put_locked(self, key: tuple, blob: bytes) -> None:
+        if not self.max_bytes or len(blob) > self.max_bytes:
+            return
+        previous = self._data.pop(key, None)
+        if previous is not None:
+            self._bytes -= len(previous[1])
+        while self._bytes + len(blob) > self.max_bytes:
+            _, (_, evicted) = self._data.popitem(last=False)
+            self._bytes -= len(evicted)
+        self._data[key] = (time.monotonic(), blob)
+        self._bytes += len(blob)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._data.clear()
+            self._bytes = 0
+            # Existing callers can finish, but their responses cannot refill the cache.
+            self._flights.clear()
+
+    def get_or_fetch(self, key: tuple, fetch, *, on_fetch=None, cache_if=None):
+        with self._lock:
+            blob = self._get_locked(key)
+            if blob is None:
+                flight = self._flights.get(key)
+                leader = flight is None
+                if leader:
+                    flight = self._flights[key] = Future()
+        if blob is not None:
+            return self._decode(blob), True
         if not leader:
-            return flight.result(), True
+            return self._decode(flight.result()), True
 
         error = None
         try:
             value = fetch()
-            if self.maxsize and (cache_if is None or cache_if(value)):
-                self.put(key, value)
+            blob = self._encode(value)
+            with self._lock:
+                if self._flights.get(key) is flight:
+                    if on_fetch is not None:
+                        on_fetch(value)
+                    if cache_if is None or cache_if(value):
+                        self._put_locked(key, blob)
         except BaseException as exc:
             error = exc
             raise
         finally:
             with self._lock:
-                del self._flights[key]
+                if self._flights.get(key) is flight:
+                    del self._flights[key]
                 if error is None:
-                    flight.set_result(value)
+                    flight.set_result(blob)
                 else:
                     flight.set_exception(error)
         return value, False
 
 
-def _remote_cache_limit(spec: dict, key: str, env: str, default: int) -> int:
-    for value in (os.environ.get(env), spec.get(key)):
-        try:
-            return max(0, int(value))
-        except (TypeError, ValueError, OverflowError):
-            continue
-    return default
+def _remote_cache_bytes(spec: dict, key: str, env: str, default_mb: int) -> int:
+    value = os.environ.get(env, spec.get(key, default_mb))
+    try:
+        mb = float(value)
+        if mb >= 0:
+            return int(mb * 1024 * 1024)
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return default_mb * 1024 * 1024
 
 
 class RemoteDatabase:
@@ -913,13 +962,15 @@ class RemoteDatabase:
 
     * ``POST {remote_url}/api/search`` with JSON
       ``{"db", "query": {"name", "pdb"}, "top", "topk", "alpha", "mode", "exclude"}``,
-      returning the same JSON object as :meth:`FastZeroPEngine.search`.
+      returning the same JSON object as :meth:`FastZeroPEngine.search`. An optional
+      response ``index_version`` identifies the index used. Requests with
+      ``no_cache: true`` must bypass upstream caching.
     * ``GET {remote_url}/api/structure/{db}/{sid}`` returning PDB text.
     * ``GET {remote_url}/api/domains?db=&q=&limit=`` returning a list of
       ``{"sid", "sccs", "protein", "L"}``.
 
-    In-memory LRU limits can be set with ``ZEROP_REMOTE_SEARCH_CACHE_MAX`` (default 256)
-    and ``ZEROP_REMOTE_STRUCT_CACHE_MAX`` (default 512). Zero disables retention.
+    The compressed 24-hour caches use ``ZEROP_REMOTE_SEARCH_CACHE_MB`` (default 128)
+    and ``ZEROP_REMOTE_STRUCT_CACHE_MB`` (default 32). Zero disables retention.
     """
 
     MAX_RESPONSE_BYTES = 64 * 1024 * 1024
@@ -942,13 +993,30 @@ class RemoteDatabase:
         self.default_topk: int = int(spec.get("default_topk", 1000))
         self.has_sva: bool = bool(spec.get("has_sva", False))
         self.slots = threading.BoundedSemaphore(max(1, int(spec.get("remote_max_parallel", 4))))
-        self.remote_cache_size = _remote_cache_limit(spec, "remote_cache_size", "ZEROP_REMOTE_SEARCH_CACHE_MAX", 256)
-        self.remote_cache_ttl_s = float(spec.get("remote_cache_ttl_s", 86400))
-        self.remote_struct_cache_size = _remote_cache_limit(
-            spec, "remote_struct_cache_size", "ZEROP_REMOTE_STRUCT_CACHE_MAX", 512,
+        self._cache_lock = threading.RLock()
+        self._index_version: str | None = None
+        self._search_cache = _RemoteCache(
+            _remote_cache_bytes(spec, "remote_cache_mb", "ZEROP_REMOTE_SEARCH_CACHE_MB", 128),
+            lambda value: zlib.compress(json.dumps(value, separators=(",", ":")).encode("utf-8"), level=1),
+            lambda blob: json.loads(zlib.decompress(blob).decode("utf-8")),
+            self._cache_lock,
         )
-        self._search_cache = _RemoteCache(self.remote_cache_size, self.remote_cache_ttl_s)
-        self._struct_cache = _RemoteCache(self.remote_struct_cache_size)
+        self._struct_cache = _RemoteCache(
+            _remote_cache_bytes(spec, "remote_struct_cache_mb", "ZEROP_REMOTE_STRUCT_CACHE_MB", 32),
+            lambda value: zlib.compress(value.encode("utf-8"), level=1),
+            lambda blob: zlib.decompress(blob).decode("utf-8"),
+            self._cache_lock,
+        )
+
+    def _record_index_version(self, res: dict) -> None:
+        version = res.get("index_version")
+        if not isinstance(version, str) or not version:
+            return
+        with self._cache_lock:
+            if self._index_version is not None and version != self._index_version:
+                self._search_cache.clear()
+                self._struct_cache.clear()
+            self._index_version = version
 
     def _token(self) -> str | None:
         if not self.token_env:
@@ -1004,45 +1072,22 @@ class RemoteDatabase:
             raise RemoteError(502, f"{self.label} backend returned invalid JSON")
 
     def search(self, qchain: ChainInput, top: int, topk: int, exclude: str | None, mode: str,
-               alpha: float = DEFAULT_ALPHA) -> dict:
+               alpha: float = DEFAULT_ALPHA, cache: bool = True) -> dict:
         t0 = time.monotonic()
         cap = max(1, min(int(top), DISPLAY_CAP))
         alpha = float(alpha)
         topk = int(topk)
         exclude = exclude or None
-        cache_key = (
-            hashlib.sha256(qchain.pdb.encode("utf-8")).hexdigest(),
-            qchain.name,
-            mode,
-            exclude,
-            topk,
-        )
-
-        def fetch():
-            return alpha, self._fetch_search(qchain, topk, exclude, mode, alpha)
-
-        # A full-cap response can cover both supported operating points. Remember
-        # the upstream alpha for backends that return only their requested selection.
-        exact_key = (*cache_key, alpha)
-        if alpha in CONFORMAL_ALPHAS:
-            exact = self._search_cache.get(exact_key)
-            if exact is None:
-                (upstream_alpha, res), cached = self._search_cache.get_or_fetch(cache_key, fetch)
-            else:
-                upstream_alpha, res = exact
-                cached = True
-        else:
-            (upstream_alpha, res), cached = self._search_cache.get_or_fetch(exact_key, fetch)
-
-        out = self._select_search_hits(res, alpha, cap)
-        if out is None and alpha != upstream_alpha:
-            (_, res), cached = self._search_cache.get_or_fetch(exact_key, fetch)
+        if not cache:
+            res = self._fetch_search(qchain, topk, exclude, mode, alpha, cache=False)
+            self._record_index_version(res)
             out = self._select_search_hits(res, alpha, cap)
+            cached = False
+        else:
+            out, res, cached = self._cached_search(qchain, topk, exclude, mode, alpha, cap)
         if out is None:
             out = dict(res, hits=res["hits"][:cap])
 
-        # Copy the response after selecting rows so callers can annotate it independently.
-        out = copy.deepcopy(out)
         q = out.get("query")
         if not isinstance(q, dict):
             q = {}
@@ -1061,7 +1106,43 @@ class RemoteDatabase:
             out.setdefault("cached", False)
         return out
 
-    def _fetch_search(self, qchain: ChainInput, topk: int, exclude: str | None, mode: str, alpha: float) -> dict:
+    def _cached_search(self, qchain: ChainInput, topk: int, exclude: str | None, mode: str,
+                       alpha: float, cap: int) -> tuple[dict | None, dict, bool]:
+        cache_key = (
+            hashlib.sha256(qchain.pdb.encode("utf-8")).hexdigest(),
+            qchain.name,
+            mode,
+            exclude,
+            topk,
+        )
+
+        def fetch():
+            return alpha, self._fetch_search(qchain, topk, exclude, mode, alpha)
+
+        def record_version(value):
+            self._record_index_version(value[1])
+
+        # A full-cap response can cover both operating points. Keep the upstream alpha
+        # for backends that return only their requested selection.
+        exact_key = (*cache_key, alpha)
+        if alpha in CONFORMAL_ALPHAS:
+            exact = self._search_cache.get(exact_key)
+            if exact is None:
+                (upstream_alpha, res), cached = self._search_cache.get_or_fetch(cache_key, fetch, on_fetch=record_version)
+            else:
+                upstream_alpha, res = exact
+                cached = True
+        else:
+            (upstream_alpha, res), cached = self._search_cache.get_or_fetch(exact_key, fetch, on_fetch=record_version)
+
+        out = self._select_search_hits(res, alpha, cap)
+        if out is None and alpha != upstream_alpha:
+            (_, res), cached = self._search_cache.get_or_fetch(exact_key, fetch, on_fetch=record_version)
+            out = self._select_search_hits(res, alpha, cap)
+        return out, res, cached
+
+    def _fetch_search(self, qchain: ChainInput, topk: int, exclude: str | None, mode: str,
+                      alpha: float, *, cache: bool = True) -> dict:
         body = dict(
             db=self.remote_db,
             query=dict(name=qchain.name, pdb=qchain.pdb),
@@ -1071,6 +1152,8 @@ class RemoteDatabase:
             mode=mode,
             exclude=exclude,
         )
+        if not cache:
+            body["no_cache"] = True
         if not self.slots.acquire(blocking=False):
             raise RemoteError(503, f"{self.label} backend is busy; please retry shortly")
         try:
@@ -1186,7 +1269,7 @@ class FastZeroPEngine:
         self.max_residues = max(50, int(max_residues))
         self.slots = threading.BoundedSemaphore(max_parallel)
         # Bounded thread-safe LRU of finished searches (repeat queries and sensitivity switches)
-        self.search_cache = _TTLCache(maxsize=SEARCH_CACHE_SIZE, ttl_s=SEARCH_CACHE_TTL_S)
+        self._search_cache = _TTLCache(maxsize=SEARCH_CACHE_SIZE, ttl_s=SEARCH_CACHE_TTL_S)
         self.galleries: dict[str, MmapGallery] = {}
         self.remotes: dict[str, RemoteDatabase] = {}
         self.default_db: str | None = None
@@ -1372,6 +1455,7 @@ class FastZeroPEngine:
         mode: str = "3d",
         acquire_slot: bool = True,
         alpha: float = DEFAULT_ALPHA,
+        cache: bool = True,
     ) -> dict:
         """Conformal-recall-controlled search.
 
@@ -1383,8 +1467,8 @@ class FastZeroPEngine:
         the best borderline conformal candidates fill the list (``high_confidence`` is False on
         those rows). ``hits`` is the list for ``alpha``; ``extra_hits`` holds rows that only the
         other alpha shows, and ``conformal["by_alpha"]`` gives each alpha's ordered ids, so a
-        client can switch the recall target without another request. Results are kept in a small
-        LRU cache keyed by (database, query hash, mode, wide alpha). ``topk`` is ignored.
+        client can switch the recall target without another request. With ``cache=True``,
+        results are kept in a small LRU cache. ``topk`` is ignored.
         """
         g = self.get_gallery(db_id)
         if len(qchain.seq) > self.max_residues:
@@ -1393,12 +1477,13 @@ class FastZeroPEngine:
         cap = max(1, min(int(top or DISPLAY_CAP), DISPLAY_CAP))
         use_3d = (mode != "1d") and self.has_tmalign
         t_all = time.monotonic()
-        key = (g.id, self.query_sha256(qchain), "3d" if use_3d else "1d", alpha_key(ALPHA_WIDE), exclude or "", cap)
-        wide = self.search_cache.get(key)
+        key = (g.id, self.query_sha256(qchain), use_3d, exclude or "", cap) if cache else None
+        wide = self._search_cache.get(key) if key is not None else None
         cached = wide is not None
         if wide is None:
             wide = self._search_wide(qchain, g, cap, exclude, use_3d, acquire_slot)
-            self.search_cache.put(key, wide)
+            if key is not None:
+                self._search_cache.put(key, wide)
         res = self._assemble(wide, alpha)
         res["cached"] = cached
         res["timing_ms"]["total"] = round((time.monotonic() - t_all) * 1000.0, 1) if cached else wide["timing_ms"]["total"]

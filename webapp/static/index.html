@@ -211,8 +211,8 @@
       </div>
       <div class="about-box" id="privacy">
         <h3>Data privacy for unpublished structures</h3>
-        <p>Uploaded <code>.pdb</code> / <code>.cif</code> files are unpacked in a temporary directory for alignment and deleted immediately when the request completes. Uploaded coordinates and sequences are never written to persistent storage, logged, or used to train models.</p>
-        <p>Recent search results (up to 64 per backend) are cached briefly in volatile RAM so repeat searches and switching FNR cutoffs are instant; cached entries clear on eviction, container restart, or idle scaledown (3 min for AFDB-Clusters). Aggregate, cookie-free page-view and database-load counters are used to monitor server health; query IDs, sequences, and coordinates are never tracked. For strict offline privacy on confidential unpublished structures, <a href="https://github.com/ronboger/zerop" target="_blank" rel="noopener">run 0p locally ↗</a>.</p>
+        <p>Uploaded <code>.pdb</code> / <code>.cif</code> files are processed in memory and in temporary files that are deleted by the end of the request. We never retain uploaded coordinates or sequences in persistent storage, log them, or use them to train models. For AFDB-Clusters searches with an upload, the parsed query chain is sent over HTTPS to our remote search backend and discarded when the search completes.</p>
+        <p>Results for uploaded files are not cached on our servers. Switching the FNR target re-filters results locally in your browser. Searches by public PDB or AlphaFold ID can reuse results from volatile server RAM for up to 24 hours. The AFDB-Clusters search cache has a default 128 MB compressed cap and is cleared on restart or when the backend reports a database update. Aggregate, cookie-free counters monitor server health. Query IDs, sequences, and coordinates are never tracked. For strict offline privacy on confidential unpublished structures, <a href="https://github.com/ronboger/zerop" target="_blank" rel="noopener">run 0p locally ↗</a>.</p>
       </div>
     </div>
     <p class="muted small" id="assets-line"></p>
@@ -237,7 +237,7 @@
   <div class="src src-file" hidden>
     <label class="drop"><input type="file" accept=".pdb,.ent,.cif,.mmcif,.gz" hidden>
       <span class="drop-text"><b>Drop a .pdb / .cif / .mmcif / .ent file</b> (.gz OK) or click to choose</span></label>
-    <p class="privacy-note"><b>Privacy:</b> Uploaded structures are processed in temporary memory, deleted immediately after alignment, and never saved to disk or logged. <a href="#privacy" class="open-privacy">Privacy details</a> · <a href="https://github.com/ronboger/zerop" target="_blank" rel="noopener">Run locally ↗</a></p>
+    <p class="privacy-note"><b>Privacy</b> Temporary files for uploads are deleted by the end of the request. <a href="#privacy" class="open-privacy">Privacy details</a> · <a href="https://github.com/ronboger/zerop" target="_blank" rel="noopener">Run locally ↗</a></p>
   </div>
   <div class="chain-row" hidden><label>Chain <select class="chain"></select></label></div>
   <p class="slot-note"></p>
