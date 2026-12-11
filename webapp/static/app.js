@@ -22,8 +22,8 @@ const fmtRangePct = (lo, hi) => {
 };
 // "AFDB-Clusters (2.0M)" -> "AFDB-Clusters"
 const dbShort = d => String((d && d.label) || '').replace(/\s*\([^)]*\)\s*$/, '') || (d && d.id) || 'database';
-// AlphaFold DB, PDB, and other very large collections hold whole structures; SCOPe and CATH hold domains.
-const isBigDb = d => !!d && (d.kind === 'afdb' || d.kind === 'pdb' || (d.n_domains || 0) >= 1e6);
+// AlphaFold DB, BFVD, PDB, and other very large collections hold whole structures; SCOPe and CATH hold domains.
+const isBigDb = d => !!d && (d.kind === 'afdb' || d.kind === 'bfvd' || d.kind === 'pdb' || (d.n_domains || 0) >= 1e6);
 const dbNoun = d => isBigDb(d) ? 'structures' : 'domains';
 
 // Supports same-origin hosting and configured split frontends (window.ZEROP_API_BASE).
@@ -511,7 +511,7 @@ function dbLatency(d) {
   const n = d.n_domains || 0;
   if (d.kind === 'scope') return { text: '~30 ms', slow: false };
   if (d.kind === 'cath') return { text: '~40 ms', slow: false };
-  if (d.kind === 'afdb' || n >= 1e6) return { text: '~5–15 s', slow: true };
+  if (d.kind === 'afdb' || d.kind === 'bfvd' || n >= 1e6) return { text: '~5–15 s', slow: true };
   if (d.kind === 'pdb') return { text: '~2–8 s', slow: true };
   if (d.backend === 'remote' || n >= 2e5) return { text: '~1–3 s', slow: true };
   return { text: n >= 5e4 ? '~1–3 s' : '~50 ms', slow: n >= 5e4 };
@@ -873,9 +873,11 @@ function showSearch(r, rt, keepSid = null) {
   $('#hits-card table').classList.toggle('no-prob', !hasProb);
   $('#pmin-wrap').hidden = !hasProb;
   $('#pmin-label').textContent = cath ? 'Min P(Topology)' : 'Min P(Fold)';
-  const afdb = searchDbKind(r) === 'afdb';
-  $('#th-cls').textContent = afdb || r.db_kind === 'pdb' ? 'Description' : 'Classification';
-  $('#hits-card table').classList.toggle('kind-afdb', afdb);
+  const dbk = searchDbKind(r);
+  const afdb = dbk === 'afdb';
+  const bfvd = dbk === 'bfvd';
+  $('#th-cls').textContent = afdb || bfvd || dbk === 'pdb' ? 'Description' : 'Classification';
+  $('#hits-card table').classList.toggle('kind-afdb', afdb || bfvd);
   $('#filter').value = '';
   state.sel = null;
   state.sort = { key: 'rank', dir: 1 };
@@ -1093,9 +1095,24 @@ function renderHits() {
   $('#hits').innerHTML = rows.length ? rows.map(h => {
     const tm = h.superposition ? h.superposition.tm_query : null;
     const sub = h.family ? [h.superfamily, h.fold].filter(Boolean).join(' · ') : (h.cl || '');
-    const acc = kind === 'afdb' ? extractUniprotAcc(h.sid) : '';
+    const acc = kind === 'afdb' || kind === 'bfvd' ? extractUniprotAcc(h.sid) : '';
     let clsHtml;
-    if (acc) {
+    if (kind === 'bfvd') {
+      const encoded = encodeURIComponent(acc || h.sid);
+      const bv = xl(`https://bfvd.foldseek.com/cluster/${encoded}`, 'BFVD', `Open ${h.sid} in BFVD`);
+      const up = acc ? xl(`https://www.uniprot.org/uniprotkb/${encoded}/entry`, 'UniProt', `Open ${acc} in UniProt`) : '';
+      const title = h.protein && h.protein !== h.sid ? h.protein : '';
+      const metaBits = [
+        h.species || '',
+        h.host_cat ? `host: ${h.host_cat}` : '',
+        h.plddt != null ? `pLDDT ${Math.round(h.plddt)}` : '',
+      ].filter(Boolean).join(' · ');
+      const rowTitle = [title, metaBits].filter(Boolean).join(' · ');
+      const info = title || metaBits
+        ? `<div class="uniprot-row" title="${esc(rowTitle)}">${title ? `<span class="fam-line">${esc(title)}</span>` : ''}${metaBits ? `<small>${esc(metaBits)}</small>` : ''}</div>`
+        : '';
+      clsHtml = `${info}<span class="links">${bv}${up}</span>`;
+    } else if (acc) {
       const encoded = encodeURIComponent(acc);
       const af = xl(`https://alphafold.ebi.ac.uk/entry/${encoded}`, 'AlphaFold', `Open ${acc} in AlphaFold DB`);
       const up = xl(`https://www.uniprot.org/uniprotkb/${encoded}/entry`, 'UniProt', `Open ${acc} in UniProt`);
@@ -1112,8 +1129,8 @@ function renderHits() {
         ? `<span class="fam-line" title="${esc(h.family || h.superfamily)}"><span class="sccs">${esc(h.sccs)}</span><span class="fam">${esc(h.family || h.superfamily)}</span></span><small title="${esc(sub)}">${rc}${esc(sub)}</small>`
         : `<span class="fam-line"><span class="sccs">${esc(h.sccs || '-')}</span></span><small title="${esc(sub)}">${rc}${esc(sub)}</small>`;
     }
-    const species = (h.species || '').replace(/\s*\[TaxId.*\]/, '');
-    const prot = kind === 'pdb' ? '' : (h.protein && h.protein !== h.sid ? h.protein : '');
+    const species = kind === 'bfvd' ? '' : (h.species || '').replace(/\s*\[TaxId.*\]/, '');
+    const prot = kind === 'pdb' || kind === 'bfvd' ? '' : (h.protein && h.protein !== h.sid ? h.protein : '');
     const cls = [state.sel && state.sel.sid === h.sid ? 'sel' : '', h.high_confidence === false && mixed ? 'borderline-row' : ''].filter(Boolean).join(' ');
     return `<tr data-sid="${esc(h.sid)}" class="${cls}" tabindex="-1">
       <td class="num muted">${h.rank}${h.conformal_pass === false ? '<span class="cp-out" title="Below the conformal Stage-1 cutoff">†</span>' : ''}</td>
@@ -1138,11 +1155,15 @@ function externalLinks(h, dbKind, acc) {
   const links = [];
   if (dbKind === 'scope') links.push(`<a href="https://scop.berkeley.edu/sid=${encodeURIComponent(h.sid)}" target="_blank" rel="noopener">SCOPe</a>`);
   if (dbKind === 'cath') links.push(`<a href="https://www.cathdb.info/version/latest/domain/${encodeURIComponent(h.sid)}" target="_blank" rel="noopener">CATH</a>`);
-  if (acc) {
+  if (dbKind === 'bfvd') {
+    const id = acc || h.sid;
+    links.push(`<a href="https://bfvd.foldseek.com/cluster/${encodeURIComponent(id)}" target="_blank" rel="noopener">BFVD ↗</a>`);
+    if (acc) links.push(`<a href="https://www.uniprot.org/uniprotkb/${encodeURIComponent(acc)}/entry" target="_blank" rel="noopener">UniProt ↗</a>`);
+  } else if (acc) {
     links.push(`<a href="https://alphafold.ebi.ac.uk/entry/${encodeURIComponent(acc)}" target="_blank" rel="noopener">AlphaFold DB ↗</a>`);
     links.push(`<a href="https://www.uniprot.org/uniprotkb/${encodeURIComponent(acc)}/entry" target="_blank" rel="noopener">UniProt ↗</a>`);
   }
-  const pdb = dbKind !== 'afdb' ? hitPdb(h) : '';
+  const pdb = dbKind !== 'afdb' && dbKind !== 'bfvd' ? hitPdb(h) : '';
   if (pdb) links.push(`<a href="https://www.rcsb.org/structure/${encodeURIComponent(pdb)}" target="_blank" rel="noopener">RCSB ${esc(pdb)} ↗</a>`);
   return links.join(' · ');
 }
@@ -1153,12 +1174,18 @@ async function selectHit(h) {
   const result = state.result;
   const dbId = result.db;
   const dbKind = searchDbKind(result);
-  const acc = dbKind === 'afdb' ? extractUniprotAcc(h.sid) : '';
+  const acc = dbKind === 'afdb' || dbKind === 'bfvd' ? extractUniprotAcc(h.sid) : '';
   $$('#hits tr').forEach(tr => tr.classList.toggle('sel', tr.dataset.sid === h.sid));
   $('#detail-title').textContent = `${state.query.label} ↔ ${h.sid}`;
   const lineage = [h.cl, h.fold, h.superfamily, h.family].filter(Boolean).join(' › ');
+  const viralMeta = dbKind === 'bfvd' ? [
+    h.host ? `Host: ${h.host}` : (h.host_cat ? `Host: ${h.host_cat}` : ''),
+    h.plddt != null ? `pLDDT ${h.plddt.toFixed(1)}` : '',
+    h.ptm != null ? `pTM ${h.ptm.toFixed(2)}` : '',
+    h.cluster_size > 1 ? `cluster of ${h.cluster_size}` : '',
+  ].filter(Boolean).join(' · ') : '';
   const ext = externalLinks(h, dbKind, acc);
-  const sub = [lineage ? `<span class="muted">${esc(lineage)}</span>` : '', ext].filter(Boolean).join(' · ');
+  const sub = [lineage ? `<span class="muted">${esc(lineage)}</span>` : '', viralMeta ? `<span class="muted">${esc(viralMeta)}</span>` : '', ext].filter(Boolean).join(' · ');
   $('#detail-desc').innerHTML = `<b>${esc(h.protein || h.sid)}</b>${h.species ? ' · ' + esc(h.species) : ''}${sub ? '<br>' + sub : ''}`;
   if (acc) annotateSelectedHit(result, h, acc);
   // Dim the viewer until the hit's coordinates arrive, so title and 3D model never disagree.
