@@ -24,10 +24,11 @@ from pathlib import Path
 
 from . import __version__
 from . import constants as K
-from .calibrate import SVA_TABLES
-from .lolalign import LolAlignNotFound, detect_lolalign, lolalign_hits, resolve_backend
+from .calibrate import CRC_LEVELS, CRC_TABLES, SVA_TABLES
+from .lolalign import LolAlignNotFound, _shortlist_rule, detect_lolalign, lolalign_hits, resolve_backend
 
-_LOLALIGN_DEFAULTS = dict(top=100, multidomain=1, backend="auto", candidate_seeds=10, refine_seeds=3)
+_LOLALIGN_DEFAULTS = dict(multidomain=1, backend="auto", candidate_seeds=10, refine_seeds=3)
+_LOLALIGN_SELECTION = ("top", "fnr", "min_prob", "min_score", "level", "table", "min_k", "max_k")
 _STDOUT_PATHS = ("-", "/dev/stdout")
 
 
@@ -86,7 +87,7 @@ def _validate_search_args(parser, a):
         if a.stage1_min_k is not None or a.stage1_max_k is not None:
             parser.error("--stage1-min-k and --stage1-max-k require --stage1-thresh")
         if a.topk is None:
-            a.topk = 1000
+            a.topk = 4096 if a.lolalign_fnr is not None else 1000
 
     min_k = 0 if a.stage1_min_k is None else a.stage1_min_k
     max_k = 0 if a.stage1_max_k is None else a.stage1_max_k
@@ -164,7 +165,9 @@ def _validate_search_args(parser, a):
     else:
         if a.no_aln_seq:
             parser.error("--no-aln-seq requires --lolalign")
-        for name in [*("lolalign_" + key for key in _LOLALIGN_DEFAULTS),
+        if a.lolalign_force_cal:
+            parser.error("--lolalign-force-cal requires --lolalign")
+        for name in [*("lolalign_" + key for key in (*_LOLALIGN_DEFAULTS, *_LOLALIGN_SELECTION)),
                      "lolalign_keep_zerop", "foldseek_bin", "lolalign_lib"]:
             if getattr(a, name) is not None:
                 parser.error(f"--{name.replace('_', '-')} requires --lolalign")
@@ -172,19 +175,86 @@ def _validate_search_args(parser, a):
 
 def _validate_lolalign_args(parser, a, *, integrated=False):
     prefix = "lolalign_" if integrated else ""
+    flag_prefix = prefix.replace("_", "-")
     options = {key: getattr(a, prefix + key) for key in _LOLALIGN_DEFAULTS}
     options = {key: _LOLALIGN_DEFAULTS[key] if value is None else value for key, value in options.items()}
-    for key, minimum in (("top", 0), ("candidate_seeds", 1), ("refine_seeds", 0)):
+    selection = {key: getattr(a, prefix + key) for key in _LOLALIGN_SELECTION}
+    if selection["top"] is not None and selection["top"] < 0:
+        parser.error(f"--{flag_prefix}top must be nonnegative")
+    for key, minimum in (("candidate_seeds", 1), ("refine_seeds", 0)):
         if options[key] < minimum:
             flag = (prefix + key).replace("_", "-")
             parser.error(f"--{flag} must be {'positive' if minimum else 'nonnegative'}")
     if a.threads is not None and a.threads <= 0:
         parser.error("--threads must be positive")
+    fnr, min_prob, min_score = (selection[key] for key in ("fnr", "min_prob", "min_score"))
+    calibrated_mode = fnr is not None or min_prob is not None
+    if all(value is None for value in (fnr, min_prob, min_score)):
+        for key in ("min_k", "max_k"):
+            if selection[key] is not None:
+                flag = key.replace("_", "-")
+                parser.error(f"--{flag_prefix}{flag} requires --{flag_prefix}fnr, --{flag_prefix}min-prob, "
+                             f"or --{flag_prefix}min-score")
+    force_cal = getattr(a, prefix + "force_cal")
+    if not calibrated_mode:
+        for key in ("level", "table"):
+            if selection[key] is not None:
+                parser.error(f"--{flag_prefix}{key} requires --{flag_prefix}fnr or --{flag_prefix}min-prob")
+        if force_cal:
+            force_flag = "--lolalign-force-cal" if integrated else "--force"
+            parser.error(f"{force_flag} requires --{flag_prefix}fnr or --{flag_prefix}min-prob")
+    if integrated and not force_cal and calibrated_mode:
+        rescore3d = _rescore_arg(a)
+        no_tm = rescore3d is False
+        if rescore3d is None:
+            from . import kernels
+            try:
+                no_tm = not kernels.has_tmalign("sw_fast_0p_mmap")
+            except kernels.KernelNotFound:
+                no_tm = False
+        if no_tm:
+            flag = "--lolalign-fnr" if fnr is not None else "--lolalign-min-prob"
+            parser.error(f"{flag} requires --rescore3d on or --lolalign-force-cal")
+    explicit_table = selection.pop("table")
+    selection["cal_table"] = explicit_table
+    selection["min_k"] = selection["min_k"] or 0
+    selection["max_k"] = selection["max_k"] or 0
     try:
+        rule = _shortlist_rule(**selection, aa_weight=a.aa_weight)
+        selection["level"] = rule.level
+        selection["cal_table"] = rule.table
         options["backend"] = resolve_backend(options["backend"], a.foldseek_bin, a.lolalign_lib)
-    except LolAlignNotFound as exc:
+    except (ValueError, LolAlignNotFound) as exc:
         parser.error(str(exc))
-    a.lolalign_options = dict(options, threads=a.threads, workers=getattr(a, "workers", None),
+    if integrated and calibrated_mode:
+        if fnr is not None and (
+            a.stage1_thresh is not None
+            or (a.topk is not None and a.topk < 4096)
+            or (a.max_out is not None and 0 < a.max_out < 4096)
+        ):
+            print("Warning: --lolalign-fnr cutoffs were calibrated at Stage-1 --topk 4096 "
+                  "without --stage1-thresh or --max-out < 4096; a narrower Stage-1 candidate "
+                  "set weakens the certified FNR bound.", file=sys.stderr)
+        score_mods = [
+            flag for enabled, flag in (
+                (a.tm_fast1, "--tm-fast1"),
+                (a.no_rev, "--no-rev"),
+                (a.gate_enable, "--gate-enable"),
+                (a.bnb_exact, "--bnb-exact"),
+                (a.bnb_cqr is not None, "--bnb-cqr"),
+            ) if enabled
+        ]
+        if score_mods:
+            print(f"Warning: {', '.join(score_mods)} changes Stage-2 scores relative to the "
+                  f"calibrated {rule.table} reference regime.", file=sys.stderr)
+    if calibrated_mode and explicit_table is not None:
+        eff_aa = K.AA_WEIGHT if a.aa_weight is None else a.aa_weight
+        table_aa = 0.0 if explicit_table.endswith("_aa00") else K.AA_WEIGHT
+        if abs(eff_aa - table_aa) >= 1e-6:
+            print(f"Warning: explicit calibration table {explicit_table} was calibrated at "
+                  f"aa_weight={table_aa:g}, but search uses aa_weight={eff_aa:g}.", file=sys.stderr)
+    a.lolalign_options = dict(options, **selection, force_cal=force_cal,
+                              threads=a.threads, workers=getattr(a, "workers", None),
                               aa_weight=K.AA_WEIGHT if a.aa_weight is None else a.aa_weight,
                               include_aln_seq=not a.no_aln_seq, tmp=getattr(a, "tmp", None))
 
@@ -439,8 +509,23 @@ def main(argv=None):
     def add_lolalign_opts(sp, *, integrated=False):
         prefix = "lolalign-" if integrated else ""
         defaults = {} if integrated else _LOLALIGN_DEFAULTS
-        sp.add_argument(f"--{prefix}top", type=int, default=defaults.get("top"),
-                        help="maximum 0p hits to align per query (default 100, 0 = all)")
+        selection = sp.add_mutually_exclusive_group()
+        selection.add_argument(f"--{prefix}top", type=int,
+                               help="maximum 0p hits to align per query (default 100, 0 = all)")
+        selection.add_argument(f"--{prefix}fnr", type=float,
+                               help="conformal FNR target on Stage-2 scores (e.g. 0.20)")
+        selection.add_argument(f"--{prefix}min-prob", type=float,
+                               help="minimum inclusive calibrated SVA probability (e.g. 0.25)")
+        selection.add_argument(f"--{prefix}min-score", type=float, help="minimum Stage-2 0p score")
+        sp.add_argument(f"--{prefix}level", choices=CRC_LEVELS,
+                        help="calibration hierarchy level (default sfam_excl for FNR, fold for SVA)")
+        sp.add_argument(f"--{prefix}table", choices=CRC_TABLES,
+                        help="calibration table (default SCOPe table matching --aa-weight)")
+        sp.add_argument(f"--{prefix}min-k", type=int, help="per-query floor for cutoff selection (default 0)")
+        sp.add_argument(f"--{prefix}max-k", type=int, help="per-query cap for cutoff selection (0 = uncapped)")
+        force_flag = "--lolalign-force-cal" if integrated else "--force"
+        sp.add_argument(force_flag, action="store_true", dest=f"{prefix.replace('-', '_')}force_cal",
+                        help="allow applying calibration cutoffs to hits without lDDT and TM columns")
         sp.add_argument(f"--{prefix}multidomain", type=int, choices=(0, 1), default=defaults.get("multidomain"),
                         help="enable multidomain alignment (default 1)")
         sp.add_argument(f"--{prefix}backend", choices=("auto", "foldseek", "0p-lib"), default=defaults.get("backend"),
@@ -455,7 +540,8 @@ def main(argv=None):
 
     def add_search_opts(sp):
         sp.add_argument("--topk", type=int, default=None,
-                        help="Stage-1 shortlist size (default 1000 when --stage1-thresh is unset)")
+                        help="Stage-1 shortlist size (default 1000, or 4096 with --lolalign-fnr, "
+                             "when --stage1-thresh is unset)")
         sp.add_argument("--threads", type=int, default=None)
         sp.add_argument("--rescore3d", choices=("auto", "on", "off"), default="auto",
                         help="TM-align 3D rescoring (paper primary config); auto = on if built with TM-align")
@@ -527,7 +613,8 @@ def main(argv=None):
     sp.add_argument("--query-fsdb", metavar="Q_FSDB", help="query Foldseek database prefix")
     sp.add_argument("--target-fsdb", metavar="T_FSDB", help="target Foldseek database prefix (defaults to query)")
     add_lolalign_opts(sp)
-    sp.add_argument("--aa-weight", type=float, default=K.AA_WEIGHT, help=f"0p-lib BLOSUM62 weight (default {K.AA_WEIGHT})")
+    sp.add_argument("--aa-weight", type=float, default=K.AA_WEIGHT,
+                    help=f"BLOSUM62 weight for 0p-lib and calibration table selection (default {K.AA_WEIGHT})")
     sp.add_argument("--threads", type=int, default=None)
     sp.add_argument("--tmp", default=None, help="directory for temporary Foldseek DBs")
     add_workers(sp)

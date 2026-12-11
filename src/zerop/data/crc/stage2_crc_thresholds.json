@@ -1,0 +1,1153 @@
+{
+  "_meta": {
+    "schema": "zerop-stage2-crc-v1",
+    "generated_date": "2026-12-11",
+    "descriptor": "ca_reflect_clean55_polymer_null",
+    "sw_score": "55*cos - 20 (gap open 21.0, extend 2.1, csls 0.0)",
+    "stage2_mode": "swrev3d int8 2-pass TM-align rescoring",
+    "stage1_topk": 4096,
+    "alpha_grid": [0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5],
+    "panels": {
+      "scope_aa14": "SCOPe40 999 calibration queries, aa_weight=1.4",
+      "scope_aa00": "SCOPe40 999 calibration queries, aa_weight=0.0",
+      "cath_aa14": "CATH S40 1,000 calibration queries, aa_weight=1.4",
+      "cath_aa00": "CATH S40 1,000 calibration queries, aa_weight=0.0"
+    }
+  },
+  "scope_aa14": {
+    "sfam_excl": {
+      "n_queries_total": 999,
+      "n_eligible_queries": 999,
+      "n_clusters": 89,
+      "min_achievable_crc_bound": 0.0438,
+      "alphas": {
+        "0.05": {
+          "certified": true,
+          "threshold": 16.6894,
+          "cal_cfnr": 0.0392,
+          "crc_upper": 0.0499,
+          "mean_k_cal": 2579.87,
+          "median_k_cal": 2726.0
+        },
+        "0.10": {
+          "certified": true,
+          "threshold": 66.3925,
+          "cal_cfnr": 0.0881,
+          "crc_upper": 0.0983,
+          "mean_k_cal": 613.11,
+          "median_k_cal": 565.0
+        },
+        "0.15": {
+          "certified": true,
+          "threshold": 125.259,
+          "cal_cfnr": 0.1403,
+          "crc_upper": 0.1498,
+          "mean_k_cal": 223.65,
+          "median_k_cal": 148.0
+        },
+        "0.20": {
+          "certified": true,
+          "threshold": 174.4679,
+          "cal_cfnr": 0.1906,
+          "crc_upper": 0.1996,
+          "mean_k_cal": 137.05,
+          "median_k_cal": 82.0
+        },
+        "0.25": {
+          "certified": true,
+          "threshold": 221.2633,
+          "cal_cfnr": 0.2415,
+          "crc_upper": 0.2499,
+          "mean_k_cal": 97.0,
+          "median_k_cal": 54.0
+        },
+        "0.30": {
+          "certified": true,
+          "threshold": 270.7278,
+          "cal_cfnr": 0.292,
+          "crc_upper": 0.2999,
+          "mean_k_cal": 70.77,
+          "median_k_cal": 39.0
+        },
+        "0.40": {
+          "certified": true,
+          "threshold": 354.8981,
+          "cal_cfnr": 0.3927,
+          "crc_upper": 0.3994,
+          "mean_k_cal": 44.34,
+          "median_k_cal": 23.0
+        },
+        "0.50": {
+          "certified": true,
+          "threshold": 443.9832,
+          "cal_cfnr": 0.4854,
+          "crc_upper": 0.4911,
+          "mean_k_cal": 29.73,
+          "median_k_cal": 16.0
+        }
+      }
+    },
+    "fold_excl": {
+      "n_queries_total": 999,
+      "n_eligible_queries": 999,
+      "n_clusters": 89,
+      "min_achievable_crc_bound": 0.1187,
+      "alphas": {
+        "0.05": {
+          "certified": false,
+          "threshold": null,
+          "cal_cfnr": null,
+          "min_achievable_crc_bound": 0.1187,
+          "mean_k_cal": null
+        },
+        "0.10": {
+          "certified": false,
+          "threshold": null,
+          "cal_cfnr": null,
+          "min_achievable_crc_bound": 0.1187,
+          "mean_k_cal": null
+        },
+        "0.15": {
+          "certified": true,
+          "threshold": 18.4741,
+          "cal_cfnr": 0.1387,
+          "crc_upper": 0.1482,
+          "mean_k_cal": 2446.61,
+          "median_k_cal": 2581.0
+        },
+        "0.20": {
+          "certified": true,
+          "threshold": 33.7464,
+          "cal_cfnr": 0.1894,
+          "crc_upper": 0.1984,
+          "mean_k_cal": 1523.42,
+          "median_k_cal": 1562.0
+        },
+        "0.25": {
+          "certified": true,
+          "threshold": 53.7851,
+          "cal_cfnr": 0.2404,
+          "crc_upper": 0.2489,
+          "mean_k_cal": 844.43,
+          "median_k_cal": 806.0
+        },
+        "0.30": {
+          "certified": true,
+          "threshold": 70.7353,
+          "cal_cfnr": 0.2917,
+          "crc_upper": 0.2996,
+          "mean_k_cal": 554.89,
+          "median_k_cal": 502.0
+        },
+        "0.40": {
+          "certified": true,
+          "threshold": 109.0463,
+          "cal_cfnr": 0.3932,
+          "crc_upper": 0.3999,
+          "mean_k_cal": 277.47,
+          "median_k_cal": 207.0
+        },
+        "0.50": {
+          "certified": true,
+          "threshold": 134.245,
+          "cal_cfnr": 0.4943,
+          "crc_upper": 0.4999,
+          "mean_k_cal": 201.25,
+          "median_k_cal": 127.0
+        }
+      }
+    },
+    "superfamily": {
+      "n_queries_total": 999,
+      "n_eligible_queries": 999,
+      "n_clusters": 89,
+      "min_achievable_crc_bound": 0.04,
+      "alphas": {
+        "0.05": {
+          "certified": true,
+          "threshold": 29.7782,
+          "cal_cfnr": 0.0392,
+          "crc_upper": 0.0499,
+          "mean_k_cal": 1724.53,
+          "median_k_cal": 1776.0
+        },
+        "0.10": {
+          "certified": true,
+          "threshold": 95.4028,
+          "cal_cfnr": 0.0896,
+          "crc_upper": 0.0997,
+          "mean_k_cal": 343.43,
+          "median_k_cal": 280.0
+        },
+        "0.15": {
+          "certified": true,
+          "threshold": 162.0626,
+          "cal_cfnr": 0.1403,
+          "crc_upper": 0.1498,
+          "mean_k_cal": 152.37,
+          "median_k_cal": 92.0
+        },
+        "0.20": {
+          "certified": true,
+          "threshold": 219.5478,
+          "cal_cfnr": 0.1907,
+          "crc_upper": 0.1997,
+          "mean_k_cal": 98.2,
+          "median_k_cal": 55.0
+        },
+        "0.25": {
+          "certified": true,
+          "threshold": 279.8582,
+          "cal_cfnr": 0.2398,
+          "crc_upper": 0.2482,
+          "mean_k_cal": 67.05,
+          "median_k_cal": 37.0
+        },
+        "0.30": {
+          "certified": true,
+          "threshold": 332.621,
+          "cal_cfnr": 0.292,
+          "crc_upper": 0.2999,
+          "mean_k_cal": 49.71,
+          "median_k_cal": 26.0
+        },
+        "0.40": {
+          "certified": true,
+          "threshold": 458.9845,
+          "cal_cfnr": 0.3931,
+          "crc_upper": 0.3998,
+          "mean_k_cal": 28.01,
+          "median_k_cal": 15.0
+        },
+        "0.50": {
+          "certified": true,
+          "threshold": 601.8468,
+          "cal_cfnr": 0.4941,
+          "crc_upper": 0.4997,
+          "mean_k_cal": 18.1,
+          "median_k_cal": 9.0
+        }
+      }
+    },
+    "fold": {
+      "n_queries_total": 999,
+      "n_eligible_queries": 999,
+      "n_clusters": 89,
+      "min_achievable_crc_bound": 0.073,
+      "alphas": {
+        "0.05": {
+          "certified": false,
+          "threshold": null,
+          "cal_cfnr": null,
+          "min_achievable_crc_bound": 0.073,
+          "mean_k_cal": null
+        },
+        "0.10": {
+          "certified": true,
+          "threshold": 24.9104,
+          "cal_cfnr": 0.0898,
+          "crc_upper": 0.0999,
+          "mean_k_cal": 2008.28,
+          "median_k_cal": 2093.0
+        },
+        "0.15": {
+          "certified": true,
+          "threshold": 55.4903,
+          "cal_cfnr": 0.1402,
+          "crc_upper": 0.1498,
+          "mean_k_cal": 806.81,
+          "median_k_cal": 767.0
+        },
+        "0.20": {
+          "certified": true,
+          "threshold": 86.6213,
+          "cal_cfnr": 0.191,
+          "crc_upper": 0.2,
+          "mean_k_cal": 401.18,
+          "median_k_cal": 342.0
+        },
+        "0.25": {
+          "certified": true,
+          "threshold": 114.5737,
+          "cal_cfnr": 0.2414,
+          "crc_upper": 0.2498,
+          "mean_k_cal": 256.92,
+          "median_k_cal": 185.0
+        },
+        "0.30": {
+          "certified": true,
+          "threshold": 137.654,
+          "cal_cfnr": 0.2921,
+          "crc_upper": 0.2999,
+          "mean_k_cal": 193.75,
+          "median_k_cal": 121.0
+        },
+        "0.40": {
+          "certified": true,
+          "threshold": 200.0904,
+          "cal_cfnr": 0.3932,
+          "crc_upper": 0.4,
+          "mean_k_cal": 112.71,
+          "median_k_cal": 65.0
+        },
+        "0.50": {
+          "certified": true,
+          "threshold": 276.3945,
+          "cal_cfnr": 0.4944,
+          "crc_upper": 0.5,
+          "mean_k_cal": 68.46,
+          "median_k_cal": 38.0
+        }
+      }
+    }
+  },
+  "scope_aa00": {
+    "sfam_excl": {
+      "n_queries_total": 999,
+      "n_eligible_queries": 999,
+      "n_clusters": 89,
+      "min_achievable_crc_bound": 0.0438,
+      "alphas": {
+        "0.05": {
+          "certified": true,
+          "threshold": 18.4319,
+          "cal_cfnr": 0.0393,
+          "crc_upper": 0.05,
+          "mean_k_cal": 2666.44,
+          "median_k_cal": 2810.0
+        },
+        "0.10": {
+          "certified": true,
+          "threshold": 66.9712,
+          "cal_cfnr": 0.0898,
+          "crc_upper": 0.0999,
+          "mean_k_cal": 692.56,
+          "median_k_cal": 645.0
+        },
+        "0.15": {
+          "certified": true,
+          "threshold": 125.7867,
+          "cal_cfnr": 0.1403,
+          "crc_upper": 0.1499,
+          "mean_k_cal": 242.85,
+          "median_k_cal": 167.0
+        },
+        "0.20": {
+          "certified": true,
+          "threshold": 166.2642,
+          "cal_cfnr": 0.191,
+          "crc_upper": 0.1999,
+          "mean_k_cal": 157.43,
+          "median_k_cal": 95.0
+        },
+        "0.25": {
+          "certified": true,
+          "threshold": 219.5879,
+          "cal_cfnr": 0.2413,
+          "crc_upper": 0.2498,
+          "mean_k_cal": 104.22,
+          "median_k_cal": 58.0
+        },
+        "0.30": {
+          "certified": true,
+          "threshold": 267.5318,
+          "cal_cfnr": 0.2916,
+          "crc_upper": 0.2994,
+          "mean_k_cal": 76.25,
+          "median_k_cal": 42.0
+        },
+        "0.40": {
+          "certified": true,
+          "threshold": 347.9851,
+          "cal_cfnr": 0.3924,
+          "crc_upper": 0.3992,
+          "mean_k_cal": 48.13,
+          "median_k_cal": 25.0
+        },
+        "0.50": {
+          "certified": true,
+          "threshold": 431.729,
+          "cal_cfnr": 0.494,
+          "crc_upper": 0.4996,
+          "mean_k_cal": 32.24,
+          "median_k_cal": 16.0
+        }
+      }
+    },
+    "fold_excl": {
+      "n_queries_total": 999,
+      "n_eligible_queries": 999,
+      "n_clusters": 89,
+      "min_achievable_crc_bound": 0.1187,
+      "alphas": {
+        "0.05": {
+          "certified": false,
+          "threshold": null,
+          "cal_cfnr": null,
+          "min_achievable_crc_bound": 0.1187,
+          "mean_k_cal": null
+        },
+        "0.10": {
+          "certified": false,
+          "threshold": null,
+          "cal_cfnr": null,
+          "min_achievable_crc_bound": 0.1187,
+          "mean_k_cal": null
+        },
+        "0.15": {
+          "certified": true,
+          "threshold": 21.2207,
+          "cal_cfnr": 0.1402,
+          "crc_upper": 0.1498,
+          "mean_k_cal": 2474.42,
+          "median_k_cal": 2607.0
+        },
+        "0.20": {
+          "certified": true,
+          "threshold": 40.1718,
+          "cal_cfnr": 0.1909,
+          "crc_upper": 0.1999,
+          "mean_k_cal": 1431.27,
+          "median_k_cal": 1453.0
+        },
+        "0.25": {
+          "certified": true,
+          "threshold": 56.5753,
+          "cal_cfnr": 0.2398,
+          "crc_upper": 0.2482,
+          "mean_k_cal": 901.82,
+          "median_k_cal": 860.0
+        },
+        "0.30": {
+          "certified": true,
+          "threshold": 76.2891,
+          "cal_cfnr": 0.2919,
+          "crc_upper": 0.2998,
+          "mean_k_cal": 559.34,
+          "median_k_cal": 506.0
+        },
+        "0.40": {
+          "certified": true,
+          "threshold": 112.9123,
+          "cal_cfnr": 0.3929,
+          "crc_upper": 0.3996,
+          "mean_k_cal": 289.45,
+          "median_k_cal": 213.0
+        },
+        "0.50": {
+          "certified": true,
+          "threshold": 139.4596,
+          "cal_cfnr": 0.4942,
+          "crc_upper": 0.4998,
+          "mean_k_cal": 205.97,
+          "median_k_cal": 133.0
+        }
+      }
+    },
+    "superfamily": {
+      "n_queries_total": 999,
+      "n_eligible_queries": 999,
+      "n_clusters": 89,
+      "min_achievable_crc_bound": 0.04,
+      "alphas": {
+        "0.05": {
+          "certified": true,
+          "threshold": 28.188,
+          "cal_cfnr": 0.0393,
+          "crc_upper": 0.05,
+          "mean_k_cal": 2033.69,
+          "median_k_cal": 2120.0
+        },
+        "0.10": {
+          "certified": true,
+          "threshold": 94.9579,
+          "cal_cfnr": 0.0897,
+          "crc_upper": 0.0998,
+          "mean_k_cal": 386.7,
+          "median_k_cal": 323.0
+        },
+        "0.15": {
+          "certified": true,
+          "threshold": 150.2816,
+          "cal_cfnr": 0.1378,
+          "crc_upper": 0.1474,
+          "mean_k_cal": 183.41,
+          "median_k_cal": 114.0
+        },
+        "0.20": {
+          "certified": true,
+          "threshold": 217.9191,
+          "cal_cfnr": 0.1907,
+          "crc_upper": 0.1997,
+          "mean_k_cal": 105.36,
+          "median_k_cal": 59.0
+        },
+        "0.25": {
+          "certified": true,
+          "threshold": 271.8385,
+          "cal_cfnr": 0.2414,
+          "crc_upper": 0.2499,
+          "mean_k_cal": 74.3,
+          "median_k_cal": 40.0
+        },
+        "0.30": {
+          "certified": true,
+          "threshold": 326.1228,
+          "cal_cfnr": 0.2921,
+          "crc_upper": 0.2999,
+          "mean_k_cal": 54.15,
+          "median_k_cal": 28.0
+        },
+        "0.40": {
+          "certified": true,
+          "threshold": 441.4,
+          "cal_cfnr": 0.393,
+          "crc_upper": 0.3998,
+          "mean_k_cal": 30.92,
+          "median_k_cal": 16.0
+        },
+        "0.50": {
+          "certified": true,
+          "threshold": 589.2465,
+          "cal_cfnr": 0.4943,
+          "crc_upper": 0.4999,
+          "mean_k_cal": 18.53,
+          "median_k_cal": 9.0
+        }
+      }
+    },
+    "fold": {
+      "n_queries_total": 999,
+      "n_eligible_queries": 999,
+      "n_clusters": 89,
+      "min_achievable_crc_bound": 0.073,
+      "alphas": {
+        "0.05": {
+          "certified": false,
+          "threshold": null,
+          "cal_cfnr": null,
+          "min_achievable_crc_bound": 0.073,
+          "mean_k_cal": null
+        },
+        "0.10": {
+          "certified": true,
+          "threshold": 27.0085,
+          "cal_cfnr": 0.0895,
+          "crc_upper": 0.0996,
+          "mean_k_cal": 2104.15,
+          "median_k_cal": 2202.0
+        },
+        "0.15": {
+          "certified": true,
+          "threshold": 59.8407,
+          "cal_cfnr": 0.1403,
+          "crc_upper": 0.1499,
+          "mean_k_cal": 827.65,
+          "median_k_cal": 790.0
+        },
+        "0.20": {
+          "certified": true,
+          "threshold": 89.6181,
+          "cal_cfnr": 0.1909,
+          "crc_upper": 0.1999,
+          "mean_k_cal": 426.53,
+          "median_k_cal": 367.0
+        },
+        "0.25": {
+          "certified": true,
+          "threshold": 116.8864,
+          "cal_cfnr": 0.2414,
+          "crc_upper": 0.2498,
+          "mean_k_cal": 273.43,
+          "median_k_cal": 197.0
+        },
+        "0.30": {
+          "certified": true,
+          "threshold": 142.3064,
+          "cal_cfnr": 0.2918,
+          "crc_upper": 0.2996,
+          "mean_k_cal": 199.55,
+          "median_k_cal": 128.0
+        },
+        "0.40": {
+          "certified": true,
+          "threshold": 204.9401,
+          "cal_cfnr": 0.3929,
+          "crc_upper": 0.3996,
+          "mean_k_cal": 115.68,
+          "median_k_cal": 65.0
+        },
+        "0.50": {
+          "certified": true,
+          "threshold": 279.1432,
+          "cal_cfnr": 0.4942,
+          "crc_upper": 0.4998,
+          "mean_k_cal": 71.14,
+          "median_k_cal": 37.0
+        }
+      }
+    }
+  },
+  "cath_aa14": {
+    "sfam_excl": {
+      "n_queries_total": 1000,
+      "n_eligible_queries": 948,
+      "n_clusters": 240,
+      "min_achievable_crc_bound": 0.0677,
+      "alphas": {
+        "0.05": {
+          "certified": false,
+          "threshold": null,
+          "cal_cfnr": null,
+          "min_achievable_crc_bound": 0.0677,
+          "mean_k_cal": null
+        },
+        "0.10": {
+          "certified": true,
+          "threshold": 110.6285,
+          "cal_cfnr": 0.0962,
+          "crc_upper": 0.0999,
+          "mean_k_cal": 573.95,
+          "median_k_cal": 307.0
+        },
+        "0.15": {
+          "certified": true,
+          "threshold": 214.0129,
+          "cal_cfnr": 0.1453,
+          "crc_upper": 0.1488,
+          "mean_k_cal": 205.77,
+          "median_k_cal": 78.5
+        },
+        "0.20": {
+          "certified": true,
+          "threshold": 315.0245,
+          "cal_cfnr": 0.196,
+          "crc_upper": 0.1993,
+          "mean_k_cal": 108.91,
+          "median_k_cal": 46.0
+        },
+        "0.25": {
+          "certified": true,
+          "threshold": 420.9345,
+          "cal_cfnr": 0.2469,
+          "crc_upper": 0.25,
+          "mean_k_cal": 67.6,
+          "median_k_cal": 29.5
+        },
+        "0.30": {
+          "certified": true,
+          "threshold": 512.661,
+          "cal_cfnr": 0.2971,
+          "crc_upper": 0.3,
+          "mean_k_cal": 50.6,
+          "median_k_cal": 22.0
+        },
+        "0.40": {
+          "certified": true,
+          "threshold": 708.1186,
+          "cal_cfnr": 0.3973,
+          "crc_upper": 0.3998,
+          "mean_k_cal": 33.83,
+          "median_k_cal": 13.5
+        },
+        "0.50": {
+          "certified": true,
+          "threshold": 906.6954,
+          "cal_cfnr": 0.4977,
+          "crc_upper": 0.4998,
+          "mean_k_cal": 24.82,
+          "median_k_cal": 9.0
+        }
+      }
+    },
+    "fold_excl": {
+      "n_queries_total": 1000,
+      "n_eligible_queries": 838,
+      "n_clusters": 167,
+      "min_achievable_crc_bound": 0.2993,
+      "alphas": {
+        "0.05": {
+          "certified": false,
+          "threshold": null,
+          "cal_cfnr": null,
+          "min_achievable_crc_bound": 0.2993,
+          "mean_k_cal": null
+        },
+        "0.10": {
+          "certified": false,
+          "threshold": null,
+          "cal_cfnr": null,
+          "min_achievable_crc_bound": 0.2993,
+          "mean_k_cal": null
+        },
+        "0.15": {
+          "certified": false,
+          "threshold": null,
+          "cal_cfnr": null,
+          "min_achievable_crc_bound": 0.2993,
+          "mean_k_cal": null
+        },
+        "0.20": {
+          "certified": false,
+          "threshold": null,
+          "cal_cfnr": null,
+          "min_achievable_crc_bound": 0.2993,
+          "mean_k_cal": null
+        },
+        "0.25": {
+          "certified": false,
+          "threshold": null,
+          "cal_cfnr": null,
+          "min_achievable_crc_bound": 0.2993,
+          "mean_k_cal": null
+        },
+        "0.30": {
+          "certified": true,
+          "threshold": 0.0,
+          "cal_cfnr": 0.2951,
+          "crc_upper": 0.2993,
+          "mean_k_cal": 4096.0,
+          "median_k_cal": 4096.0
+        },
+        "0.40": {
+          "certified": true,
+          "threshold": 49.6288,
+          "cal_cfnr": 0.3964,
+          "crc_upper": 0.4,
+          "mean_k_cal": 1570.31,
+          "median_k_cal": 1464.0
+        },
+        "0.50": {
+          "certified": true,
+          "threshold": 98.71,
+          "cal_cfnr": 0.497,
+          "crc_upper": 0.5,
+          "mean_k_cal": 677.02,
+          "median_k_cal": 401.5
+        }
+      }
+    },
+    "superfamily": {
+      "n_queries_total": 1000,
+      "n_eligible_queries": 1000,
+      "n_clusters": 263,
+      "min_achievable_crc_bound": 0.0562,
+      "alphas": {
+        "0.05": {
+          "certified": false,
+          "threshold": null,
+          "cal_cfnr": null,
+          "min_achievable_crc_bound": 0.0562,
+          "mean_k_cal": null
+        },
+        "0.10": {
+          "certified": true,
+          "threshold": 148.6481,
+          "cal_cfnr": 0.0965,
+          "crc_upper": 0.1,
+          "mean_k_cal": 366.73,
+          "median_k_cal": 160.5
+        },
+        "0.15": {
+          "certified": true,
+          "threshold": 271.1937,
+          "cal_cfnr": 0.1465,
+          "crc_upper": 0.1497,
+          "mean_k_cal": 139.74,
+          "median_k_cal": 57.0
+        },
+        "0.20": {
+          "certified": true,
+          "threshold": 385.9418,
+          "cal_cfnr": 0.1967,
+          "crc_upper": 0.1997,
+          "mean_k_cal": 77.65,
+          "median_k_cal": 36.0
+        },
+        "0.25": {
+          "certified": true,
+          "threshold": 500.1398,
+          "cal_cfnr": 0.2467,
+          "crc_upper": 0.2495,
+          "mean_k_cal": 52.29,
+          "median_k_cal": 23.0
+        },
+        "0.30": {
+          "certified": true,
+          "threshold": 615.2347,
+          "cal_cfnr": 0.2969,
+          "crc_upper": 0.2995,
+          "mean_k_cal": 40.08,
+          "median_k_cal": 16.0
+        },
+        "0.40": {
+          "certified": true,
+          "threshold": 843.4876,
+          "cal_cfnr": 0.3975,
+          "crc_upper": 0.3998,
+          "mean_k_cal": 27.22,
+          "median_k_cal": 10.0
+        },
+        "0.50": {
+          "certified": true,
+          "threshold": 1109.9672,
+          "cal_cfnr": 0.4978,
+          "crc_upper": 0.4997,
+          "mean_k_cal": 18.78,
+          "median_k_cal": 6.0
+        }
+      }
+    },
+    "fold": {
+      "n_queries_total": 1000,
+      "n_eligible_queries": 1000,
+      "n_clusters": 263,
+      "min_achievable_crc_bound": 0.1385,
+      "alphas": {
+        "0.05": {
+          "certified": false,
+          "threshold": null,
+          "cal_cfnr": null,
+          "min_achievable_crc_bound": 0.1385,
+          "mean_k_cal": null
+        },
+        "0.10": {
+          "certified": false,
+          "threshold": null,
+          "cal_cfnr": null,
+          "min_achievable_crc_bound": 0.1385,
+          "mean_k_cal": null
+        },
+        "0.15": {
+          "certified": true,
+          "threshold": 23.5559,
+          "cal_cfnr": 0.1467,
+          "crc_upper": 0.15,
+          "mean_k_cal": 2712.21,
+          "median_k_cal": 2895.5
+        },
+        "0.20": {
+          "certified": true,
+          "threshold": 80.5943,
+          "cal_cfnr": 0.1968,
+          "crc_upper": 0.1998,
+          "mean_k_cal": 892.42,
+          "median_k_cal": 624.0
+        },
+        "0.25": {
+          "certified": true,
+          "threshold": 137.8004,
+          "cal_cfnr": 0.2471,
+          "crc_upper": 0.2499,
+          "mean_k_cal": 412.29,
+          "median_k_cal": 186.0
+        },
+        "0.30": {
+          "certified": true,
+          "threshold": 211.053,
+          "cal_cfnr": 0.2971,
+          "crc_upper": 0.2998,
+          "mean_k_cal": 210.31,
+          "median_k_cal": 80.0
+        },
+        "0.40": {
+          "certified": true,
+          "threshold": 414.9569,
+          "cal_cfnr": 0.3975,
+          "crc_upper": 0.3998,
+          "mean_k_cal": 69.14,
+          "median_k_cal": 30.5
+        },
+        "0.50": {
+          "certified": true,
+          "threshold": 669.059,
+          "cal_cfnr": 0.4981,
+          "crc_upper": 0.5,
+          "mean_k_cal": 36.21,
+          "median_k_cal": 15.0
+        }
+      }
+    }
+  },
+  "cath_aa00": {
+    "sfam_excl": {
+      "n_queries_total": 1000,
+      "n_eligible_queries": 948,
+      "n_clusters": 240,
+      "min_achievable_crc_bound": 0.0677,
+      "alphas": {
+        "0.05": {
+          "certified": false,
+          "threshold": null,
+          "cal_cfnr": null,
+          "min_achievable_crc_bound": 0.0677,
+          "mean_k_cal": null
+        },
+        "0.10": {
+          "certified": true,
+          "threshold": 104.8765,
+          "cal_cfnr": 0.0961,
+          "crc_upper": 0.0998,
+          "mean_k_cal": 691.29,
+          "median_k_cal": 415.5
+        },
+        "0.15": {
+          "certified": true,
+          "threshold": 206.2208,
+          "cal_cfnr": 0.146,
+          "crc_upper": 0.1496,
+          "mean_k_cal": 234.22,
+          "median_k_cal": 89.0
+        },
+        "0.20": {
+          "certified": true,
+          "threshold": 302.2996,
+          "cal_cfnr": 0.1962,
+          "crc_upper": 0.1995,
+          "mean_k_cal": 122.32,
+          "median_k_cal": 48.0
+        },
+        "0.25": {
+          "certified": true,
+          "threshold": 402.0462,
+          "cal_cfnr": 0.2467,
+          "crc_upper": 0.2498,
+          "mean_k_cal": 74.91,
+          "median_k_cal": 32.0
+        },
+        "0.30": {
+          "certified": true,
+          "threshold": 488.9469,
+          "cal_cfnr": 0.297,
+          "crc_upper": 0.2999,
+          "mean_k_cal": 54.69,
+          "median_k_cal": 23.0
+        },
+        "0.40": {
+          "certified": true,
+          "threshold": 668.323,
+          "cal_cfnr": 0.3965,
+          "crc_upper": 0.399,
+          "mean_k_cal": 35.54,
+          "median_k_cal": 14.0
+        },
+        "0.50": {
+          "certified": true,
+          "threshold": 844.819,
+          "cal_cfnr": 0.4973,
+          "crc_upper": 0.4994,
+          "mean_k_cal": 26.1,
+          "median_k_cal": 10.0
+        }
+      }
+    },
+    "fold_excl": {
+      "n_queries_total": 1000,
+      "n_eligible_queries": 838,
+      "n_clusters": 167,
+      "min_achievable_crc_bound": 0.2993,
+      "alphas": {
+        "0.05": {
+          "certified": false,
+          "threshold": null,
+          "cal_cfnr": null,
+          "min_achievable_crc_bound": 0.2993,
+          "mean_k_cal": null
+        },
+        "0.10": {
+          "certified": false,
+          "threshold": null,
+          "cal_cfnr": null,
+          "min_achievable_crc_bound": 0.2993,
+          "mean_k_cal": null
+        },
+        "0.15": {
+          "certified": false,
+          "threshold": null,
+          "cal_cfnr": null,
+          "min_achievable_crc_bound": 0.2993,
+          "mean_k_cal": null
+        },
+        "0.20": {
+          "certified": false,
+          "threshold": null,
+          "cal_cfnr": null,
+          "min_achievable_crc_bound": 0.2993,
+          "mean_k_cal": null
+        },
+        "0.25": {
+          "certified": false,
+          "threshold": null,
+          "cal_cfnr": null,
+          "min_achievable_crc_bound": 0.2993,
+          "mean_k_cal": null
+        },
+        "0.30": {
+          "certified": true,
+          "threshold": 0.0,
+          "cal_cfnr": 0.2951,
+          "crc_upper": 0.2993,
+          "mean_k_cal": 4096.0,
+          "median_k_cal": 4096.0
+        },
+        "0.40": {
+          "certified": true,
+          "threshold": 55.4704,
+          "cal_cfnr": 0.3957,
+          "crc_upper": 0.3993,
+          "mean_k_cal": 1577.61,
+          "median_k_cal": 1462.0
+        },
+        "0.50": {
+          "certified": true,
+          "threshold": 105.1048,
+          "cal_cfnr": 0.4965,
+          "crc_upper": 0.4995,
+          "mean_k_cal": 689.07,
+          "median_k_cal": 412.5
+        }
+      }
+    },
+    "superfamily": {
+      "n_queries_total": 1000,
+      "n_eligible_queries": 1000,
+      "n_clusters": 263,
+      "min_achievable_crc_bound": 0.0562,
+      "alphas": {
+        "0.05": {
+          "certified": false,
+          "threshold": null,
+          "cal_cfnr": null,
+          "min_achievable_crc_bound": 0.0562,
+          "mean_k_cal": null
+        },
+        "0.10": {
+          "certified": true,
+          "threshold": 133.1531,
+          "cal_cfnr": 0.0932,
+          "crc_upper": 0.0966,
+          "mean_k_cal": 478.59,
+          "median_k_cal": 233.0
+        },
+        "0.15": {
+          "certified": true,
+          "threshold": 256.7079,
+          "cal_cfnr": 0.1463,
+          "crc_upper": 0.1496,
+          "mean_k_cal": 162.1,
+          "median_k_cal": 63.5
+        },
+        "0.20": {
+          "certified": true,
+          "threshold": 370.0562,
+          "cal_cfnr": 0.1969,
+          "crc_upper": 0.1999,
+          "mean_k_cal": 86.33,
+          "median_k_cal": 37.0
+        },
+        "0.25": {
+          "certified": true,
+          "threshold": 479.5055,
+          "cal_cfnr": 0.2466,
+          "crc_upper": 0.2494,
+          "mean_k_cal": 56.44,
+          "median_k_cal": 24.0
+        },
+        "0.30": {
+          "certified": true,
+          "threshold": 590.9656,
+          "cal_cfnr": 0.2968,
+          "crc_upper": 0.2995,
+          "mean_k_cal": 41.8,
+          "median_k_cal": 17.0
+        },
+        "0.40": {
+          "certified": true,
+          "threshold": 782.5459,
+          "cal_cfnr": 0.3972,
+          "crc_upper": 0.3995,
+          "mean_k_cal": 28.95,
+          "median_k_cal": 11.0
+        },
+        "0.50": {
+          "certified": true,
+          "threshold": 1032.281,
+          "cal_cfnr": 0.4972,
+          "crc_upper": 0.4991,
+          "mean_k_cal": 19.62,
+          "median_k_cal": 6.0
+        }
+      }
+    },
+    "fold": {
+      "n_queries_total": 1000,
+      "n_eligible_queries": 1000,
+      "n_clusters": 263,
+      "min_achievable_crc_bound": 0.1385,
+      "alphas": {
+        "0.05": {
+          "certified": false,
+          "threshold": null,
+          "cal_cfnr": null,
+          "min_achievable_crc_bound": 0.1385,
+          "mean_k_cal": null
+        },
+        "0.10": {
+          "certified": false,
+          "threshold": null,
+          "cal_cfnr": null,
+          "min_achievable_crc_bound": 0.1385,
+          "mean_k_cal": null
+        },
+        "0.15": {
+          "certified": true,
+          "threshold": 27.5596,
+          "cal_cfnr": 0.1467,
+          "crc_upper": 0.15,
+          "mean_k_cal": 2734.98,
+          "median_k_cal": 2930.0
+        },
+        "0.20": {
+          "certified": true,
+          "threshold": 85.7096,
+          "cal_cfnr": 0.1969,
+          "crc_upper": 0.2,
+          "mean_k_cal": 921.47,
+          "median_k_cal": 664.5
+        },
+        "0.25": {
+          "certified": true,
+          "threshold": 138.271,
+          "cal_cfnr": 0.2471,
+          "crc_upper": 0.2499,
+          "mean_k_cal": 450.72,
+          "median_k_cal": 209.0
+        },
+        "0.30": {
+          "certified": true,
+          "threshold": 208.3617,
+          "cal_cfnr": 0.2973,
+          "crc_upper": 0.3,
+          "mean_k_cal": 230.3,
+          "median_k_cal": 87.5
+        },
+        "0.40": {
+          "certified": true,
+          "threshold": 403.8695,
+          "cal_cfnr": 0.3976,
+          "crc_upper": 0.3999,
+          "mean_k_cal": 74.34,
+          "median_k_cal": 32.0
+        },
+        "0.50": {
+          "certified": true,
+          "threshold": 641.542,
+          "cal_cfnr": 0.498,
+          "crc_upper": 0.4999,
+          "mean_k_cal": 37.54,
+          "median_k_cal": 15.0
+        }
+      }
+    }
+  }
+}

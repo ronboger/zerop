@@ -8,14 +8,19 @@ Ports of the methods used in the paper (Boger et al., Nat. Commun. 2025 conventi
 * :func:`ltt_fdr_threshold` -- Learn-then-Test FDR control (CLT p-values).
 * :func:`venn_abers` -- exact simplified Venn-Abers (isotonic PAV) probability bands.
 * :class:`SVALookup` -- precomputed SCOPe/CATH Venn-Abers lookup tables shipped with the package.
+* :class:`Stage2CRCLookup` -- precomputed SCOPe/CATH Stage-2 score cutoffs for conformal FNR control.
 """
 from __future__ import annotations
 
 import csv
+import json
 import math
+import sys
 from importlib import resources
 
 import numpy as np
+
+from . import constants as K
 
 
 # ---------------------------------------------------------------------------
@@ -704,6 +709,12 @@ SVA_TABLES = {
     "cath_aa14": "sva_lookup_cath_0p_polymer_null_swrev3d_aa14.csv",
     "cath_aa00": "sva_lookup_cath_0p_polymer_null_swrev3d_aa00.csv",
 }
+CRC_TABLES = tuple(SVA_TABLES.keys())
+CRC_LEVELS = ("sfam_excl", "fold_excl", "superfamily", "fold")
+_CRC_LEVEL_ALIASES = {
+    "sfam": "superfamily", "hom": "superfamily", "homology": "superfamily",
+    "top": "fold", "topology": "fold", "hom_excl": "sfam_excl", "top_excl": "fold_excl",
+}
 _SVA_COLS = ("fam_p_low", "fam_p_high", "fam_p", "sfam_p_low", "sfam_p_high", "sfam_p",
              "fold_p_low", "fold_p_high", "fold_p")
 _CATH_TO_CANON = {
@@ -711,6 +722,64 @@ _CATH_TO_CANON = {
     "sfam_p_low": "hom_p_low", "sfam_p_high": "hom_p_high", "sfam_p": "hom_p",
     "fold_p_low": "top_p_low", "fold_p_high": "top_p_high", "fold_p": "top_p",
 }
+
+
+def normalize_crc_level(level: str) -> str:
+    """Return the canonical SCOPe hierarchy level for a CRC lookup."""
+    level = level.strip().lower()
+    canonical = _CRC_LEVEL_ALIASES.get(level, level)
+    if canonical not in CRC_LEVELS:
+        raise ValueError(f"Unknown CRC level {level!r}. Choose from {', '.join(CRC_LEVELS)}.")
+    return canonical
+
+
+def default_cal_table(aa_weight: float | None, panel: str = "scope") -> str:
+    """Choose the shipped calibration table for the panel and amino-acid weight."""
+    if panel not in ("scope", "cath"):
+        raise ValueError(f"Unknown calibration panel {panel!r}. Choose scope or cath.")
+    if aa_weight == 0.0:
+        return f"{panel}_aa00"
+    table = f"{panel}_aa14"
+    if aa_weight is not None and not abs(aa_weight - K.AA_WEIGHT) < 1e-6:
+        print(f"Warning: no calibration table for aa_weight={aa_weight:g}. Using {table}, "
+              f"which was calibrated at aa_weight={K.AA_WEIGHT:g}.", file=sys.stderr)
+    return table
+
+
+class Stage2CRCLookup:
+    """Certified Stage-2 cutoffs from 999 SCOPe40 and 1,000 CATH S40 calibration queries.
+
+    The tables use ``ca_reflect`` descriptors, a ``55*cos - 20`` base
+    substitution score, int8 ``swrev3d`` rescoring, and Stage-1 top4096.
+    """
+
+    def __init__(self, table: str = "scope_aa14"):
+        if table not in CRC_TABLES:
+            raise ValueError(f"Unknown calibration table {table!r}. Choose from {', '.join(CRC_TABLES)}.")
+        self.table = table
+        data = resources.files("zerop.data").joinpath("crc", "stage2_crc_thresholds.json")
+        with data.open(encoding="utf-8") as stream:
+            self._levels = json.load(stream)[table]
+
+    def threshold(self, alpha: float, level: str = "sfam_excl") -> dict:
+        """Use the largest certified grid point at or below the requested FNR."""
+        if not math.isfinite(alpha) or not 0.0 < alpha < 1.0:
+            raise ValueError(f"FNR alpha must be finite and in (0, 1), got {alpha}.")
+        level = normalize_crc_level(level)
+        data = self._levels[level]
+        certified = {float(a): entry for a, entry in data["alphas"].items() if entry["certified"]}
+        grid_alpha = max((a for a in certified if a <= alpha + 1e-12), default=None)
+        if grid_alpha is None:
+            hint = (f"Use alpha >= {min(certified):g} for this table and level."
+                    if certified else "Try level sfam_excl.")
+            raise ValueError(f"FNR alpha {alpha:g} is uncertifiable for {self.table}/{level} "
+                             f"(min_achievable_crc_bound={data['min_achievable_crc_bound']:g}). {hint}")
+        entry = certified[grid_alpha]
+        return dict(threshold=float(entry["threshold"]), alpha_requested=float(alpha),
+                    alpha_certified=grid_alpha, level=level, table=self.table,
+                    cal_cfnr=float(entry["cal_cfnr"]), crc_upper=float(entry["crc_upper"]),
+                    mean_k_cal=float(entry["mean_k_cal"]), median_k_cal=float(entry["median_k_cal"]),
+                    n_clusters=int(data["n_clusters"]), n_eligible_queries=int(data["n_eligible_queries"]))
 
 
 class SVALookup:

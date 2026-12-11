@@ -9,6 +9,7 @@ Quick start::
 """
 __version__ = "0.1.0"
 
+from .calibrate import Stage2CRCLookup  # noqa: F401
 from .constants import (AA_WEIGHT, COS_SCALE, COS_SHIFT, CSLS, DIM, GAP_EXTEND, GAP_OPEN,  # noqa: F401
                         TIER0_DIM)
 from .features import featurize, polymer_null_moments  # noqa: F401

@@ -139,6 +139,40 @@ zerop search scope scope --lolalign --lolalign-top 20 -o scope-aligned.tsv
 zerop lolalign hits.tsv --query tests/data/ --backend foldseek --top 0 -o -
 ```
 
+Use `--lolalign-fnr` to select pairs by a conformal false-negative rate (FNR)
+target on Stage-2 scores. The default `sfam_excl` targets pairs in the same
+superfamily but different families. `fold_excl` targets pairs in the same fold
+but different superfamilies. On CATH, these correspond to same Homology across
+S35 groups and same Topology across Homology groups, respectively. The inclusive
+levels `superfamily` and `fold` include all pairs at the selected level.
+
+```bash
+zerop easy-search tests/data/d1abaa_.ent tests/data/ --rescore3d on --lolalign \
+  --lolalign-fnr 0.20 -o sfam-aligned.tsv
+zerop easy-search tests/data/d1abaa_.ent tests/data/ --rescore3d on --lolalign \
+  --lolalign-fnr 0.30 --lolalign-level fold_excl -o fold-aligned.tsv
+zerop easy-search tests/data/d1abaa_.ent tests/data/ --rescore3d on --lolalign \
+  --lolalign-min-prob 0.25 -o sva-aligned.tsv
+zerop easy-search tests/data/d1abaa_.ent tests/data/ --rescore3d on --lolalign \
+  --lolalign-min-score 175 -o score-aligned.tsv
+```
+
+FNR selection uses the largest certified grid point at or below the requested
+target. It defaults Stage 1 to `--topk 4096` to match the calibration runs. An
+explicit `--topk` or `--stage1-thresh` changes that search regime. The default
+SCOPe calibration table follows `--aa-weight` (1.4 or 0.0). Use
+`--lolalign-table cath_aa14` or `cath_aa00` for the corresponding CATH table.
+
+`--lolalign-min-prob` applies an inclusive Venn-Abers (SVA) probability floor.
+It defaults to `fold`. The `fold_excl` and `sfam_excl` spellings use the same
+inclusive probabilities as `fold` and `superfamily`, respectively. FNR and SVA
+selection expect hits from `--rescore3d on`. Use `--lolalign-min-score` to apply
+your own Stage-2 score cutoff. Choose one of these selectors or `--lolalign-top`.
+For cutoff selection, `--lolalign-min-k` can fill the shortlist with the highest
+scoring hits. `--lolalign-max-k` caps the shortlist per query and relaxes the
+unclipped CRC bound if it removes hits. For `zerop lolalign`, use the same flags
+without the `lolalign-` prefix (with `--force` in place of `--lolalign-force-cal`).
+
 Foldseek with `lolalign` is an optional external GPL-3.0 tool. Install it separately
 from MIT-licensed `zerop`. Put Foldseek on `PATH`, set `ZEROP_FOLDSEEK_BIN`, or pass
 `--foldseek-bin`. Use `--query-fsdb` and

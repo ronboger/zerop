@@ -17,13 +17,14 @@ import zlib
 from collections import defaultdict
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, fields
-from itertools import product
+from itertools import groupby, product
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Sequence, Union
 
 import numpy as np
 
 from . import constants as K
+from .calibrate import CRC_TABLES, SVALookup, Stage2CRCLookup, default_cal_table, normalize_crc_level
 from .io import Entry, load_set
 from .search import Hit, collect_structures, featurize_files
 from .structure import STRUCT_SUFFIXES, THREE_TO_ONE, is_cif_path, is_gzip_path, structure_stem
@@ -399,6 +400,126 @@ def _shortlist(hits: Iterable[Hit], top: int) -> list[Hit]:
         elif hit.score > previous.score:
             targets[hit.target] = hit
     return [hit for targets in by_query.values() for hit in targets.values()]
+
+
+_SVA_LEVEL_KEYS = {"family": "fam_p", "sfam_excl": "sfam_p", "superfamily": "sfam_p",
+                   "fold_excl": "fold_p", "fold": "fold_p"}
+_SVA_LEVEL_NAMES = {"fam_p": "family", "sfam_p": "superfamily", "fold_p": "fold"}
+
+
+@dataclass(frozen=True)
+class _ShortlistRule:
+    top: int | None = None
+    cutoff: float | None = None
+    table: str | None = None
+    level: str | None = None
+    prob_key: str | None = None
+    crc: dict | None = None
+    min_k: int = 0
+    max_k: int = 0
+
+
+def _shortlist_rule(*, top, fnr, min_prob, min_score, level, cal_table, min_k, max_k,
+                    aa_weight=None) -> _ShortlistRule:
+    if sum(value is not None for value in (top, fnr, min_prob, min_score)) > 1:
+        raise ValueError("top, fnr, min_prob, and min_score are mutually exclusive")
+    if min_k < 0 or max_k < 0 or (max_k > 0 and min_k > max_k):
+        raise ValueError("LoL-align requires min_k and max_k >= 0, with min_k <= max_k when capped")
+    if fnr is None and min_prob is None and min_score is None:
+        if min_k or max_k:
+            raise ValueError("min_k and max_k require fnr, min_prob, or min_score")
+        if top is not None and top < 0:
+            raise ValueError("LoL-align requires top >= 0")
+        return _ShortlistRule(top=100 if top is None else top)
+    bounds = dict(min_k=min_k, max_k=max_k)
+    if min_score is not None:
+        if not math.isfinite(min_score):
+            raise ValueError("LoL-align min_score must be finite")
+        return _ShortlistRule(cutoff=min_score, **bounds)
+    table = default_cal_table(aa_weight) if cal_table is None else cal_table
+    if fnr is not None:
+        crc = Stage2CRCLookup(table).threshold(fnr, "sfam_excl" if level is None else level)
+        return _ShortlistRule(cutoff=crc["threshold"], table=table, level=crc["level"], crc=crc, **bounds)
+    if not math.isfinite(min_prob) or not 0.0 < min_prob <= 1.0:
+        raise ValueError("LoL-align min_prob must be finite and in (0, 1]")
+    if table not in CRC_TABLES:
+        raise ValueError(f"Unknown calibration table {table!r}. Choose from {', '.join(CRC_TABLES)}.")
+    raw_level = "fold" if level is None else level
+    resolved_level = "family" if raw_level.strip().lower() == "family" else normalize_crc_level(raw_level)
+    return _ShortlistRule(cutoff=min_prob, table=table, level=resolved_level,
+                          prob_key=_SVA_LEVEL_KEYS[resolved_level], **bounds)
+
+
+def _check_rescored_hits(hits: Iterable[Hit]) -> Iterator[Hit]:
+    for hit in hits:
+        if (hit.lddt is None or hit.tm is None
+                or not (math.isfinite(hit.lddt) and math.isfinite(hit.tm))):
+            raise ValueError("Calibrated LoL-align selection requires finite lDDT and TM columns. "
+                             "Run 0p with --rescore3d on, use --lolalign-min-score (--min-score standalone), "
+                             "or override with --lolalign-force-cal (--force standalone).")
+        yield hit
+
+
+def _apply_shortlist(hits: Iterable[Hit], rule: _ShortlistRule, force_cal: bool) -> tuple[list[Hit], int, bool]:
+    if rule.top is not None:
+        return _shortlist(hits, rule.top), 0, False
+    if rule.table is not None and not force_cal:
+        hits = _check_rescored_hits(hits)
+    available = _shortlist(hits, 0)
+    lookup = SVALookup(rule.table) if rule.prob_key is not None else None
+    selected = []
+    clipped = False
+    for _, group in groupby(available, key=lambda hit: hit.query):
+        q_hits = sorted(group, key=lambda hit: hit.score, reverse=True)
+        if lookup is None:
+            kept = [hit for hit in q_hits if hit.score >= rule.cutoff]
+        else:
+            probs = lookup.predict([hit.score for hit in q_hits])[rule.prob_key]
+            kept = [hit for hit, prob in zip(q_hits, probs) if prob >= rule.cutoff]
+        if len(kept) < rule.min_k:
+            kept = q_hits[:rule.min_k]
+        if rule.max_k and len(kept) > rule.max_k:
+            kept = kept[:rule.max_k]
+            clipped = True
+        selected.extend(kept)
+    return selected, len(available), clipped
+
+
+def select_lolalign_shortlist(
+    hits: Iterable[Hit], *, top: int | None = None, fnr: float | None = None,
+    min_prob: float | None = None, min_score: float | None = None, level: str | None = None,
+    cal_table: str | None = None, min_k: int = 0, max_k: int = 0, force_cal: bool = False,
+    aa_weight: float | None = None,
+) -> list[Hit]:
+    """Select unique hits per query from ranked 0p hits without running a backend."""
+    rule = _shortlist_rule(top=top, fnr=fnr, min_prob=min_prob, min_score=min_score, level=level,
+                           cal_table=cal_table, min_k=min_k, max_k=max_k, aa_weight=aa_weight)
+    return _apply_shortlist(hits, rule, force_cal)[0]
+
+
+def _report_shortlist(rule: _ShortlistRule, selected: int, available: int, clipped: bool) -> None:
+    if rule.top is not None:
+        return
+    if rule.crc is not None:
+        detail = (f"fnr={rule.crc['alpha_requested']:g} (alpha_certified={rule.crc['alpha_certified']:g}, "
+                  f"crc_upper={rule.crc['crc_upper']:g}) score_cutoff={rule.cutoff}")
+    elif rule.prob_key is not None:
+        detail = f"min_prob={rule.cutoff} (inclusive {_SVA_LEVEL_NAMES[rule.prob_key]} probability)"
+    else:
+        detail = f"score_cutoff={rule.cutoff}"
+    print(f"LoL-align shortlist table={rule.table or '-'} level={rule.level or '-'} "
+          f"{detail} selected {selected}/{available} pairs", file=sys.stderr)
+    if rule.prob_key is not None and rule.level in ("sfam_excl", "fold_excl"):
+        print(f"Warning: SVA min_prob at level={rule.level} uses the inclusive "
+              f"{_SVA_LEVEL_NAMES[rule.prob_key]} probability, not an exclusive probability.", file=sys.stderr)
+    if rule.crc is not None and rule.cutoff <= 0.0:
+        print(f"Warning: CRC cutoff for {rule.table}/{rule.level} at FNR {rule.crc['alpha_requested']:g} "
+              f"is {rule.cutoff:g}, keeping all nonnegative Stage-2 hits "
+              f"(calibration mean_k={rule.crc['mean_k_cal']:g}). "
+              "Use a higher FNR target or --lolalign-max-k (--max-k standalone) to bound work.", file=sys.stderr)
+    if rule.crc is not None and clipped:
+        print(f"Warning: LoL-align max_k={rule.max_k} clipped the shortlist for at least one query. "
+              "Clipping relaxes the unclipped CRC bound.", file=sys.stderr)
 
 
 def _write_hits(out: _Path, hits: Sequence[LolAlignHit], include_aln_seq: bool) -> None:
@@ -883,7 +1004,15 @@ def lolalign_hits(
     backend: str | _ResolvedBackend = "auto",
     foldseek_bin: _Path | None = None,
     lolalign_lib: _Path | None = None,
-    top: int = 100,
+    top: int | None = None,
+    fnr: float | None = None,
+    min_prob: float | None = None,
+    min_score: float | None = None,
+    level: str | None = None,
+    cal_table: str | None = None,
+    min_k: int = 0,
+    max_k: int = 0,
+    force_cal: bool = False,
     multidomain: int = 1,
     candidate_seeds: int = 10,
     refine_seeds: int = 3,
@@ -900,14 +1029,22 @@ def lolalign_hits(
     with the library backend. A missing target source uses the query source. Foldseek
     DB prefixes require the Foldseek backend.
 
-    The first ``top`` unique targets per query are aligned (0 means all). Results are
-    ranked by decreasing LoL score, then decreasing 0p score, in query input order.
+    By default, align the first 100 unique targets per query. Set ``top`` to
+    change that count (0 means all), or choose a Stage-2 cutoff with ``fnr``
+    (conformal FNR), ``min_prob`` (inclusive SVA probability), or ``min_score``.
+    Cutoff modes support a per-query floor ``min_k`` and cap ``max_k`` (0 means
+    uncapped). FNR and SVA expect 3D-rescored hits unless ``force_cal`` is set.
+    Results are ranked by decreasing LoL score, then decreasing 0p score, in query input order.
     Pass a path, "-" or "/dev/stdout" as ``out`` to also write a TSV.
     """
-    if top < 0 or multidomain not in (0, 1) or candidate_seeds <= 0 or refine_seeds < 0:
-        raise ValueError("LoL-align requires top >= 0, multidomain in {0, 1}, candidate_seeds > 0 and refine_seeds >= 0")
+    if multidomain not in (0, 1) or candidate_seeds <= 0 or refine_seeds < 0:
+        raise ValueError("LoL-align requires multidomain in {0, 1}, candidate_seeds > 0 and refine_seeds >= 0")
     if threads is not None and threads <= 0:
         raise ValueError("LoL-align requires threads > 0")
+    rule = _shortlist_rule(top=top, fnr=fnr, min_prob=min_prob, min_score=min_score, level=level,
+                           cal_table=cal_table, min_k=min_k, max_k=max_k, aa_weight=aa_weight)
+    hit_rows = _read_hits(hits) if isinstance(hits, (str, os.PathLike)) else hits
+    shortlist, available, clipped = _apply_shortlist(hit_rows, rule, force_cal)
     threads = threads or os.cpu_count() or 1
     resolved = backend if isinstance(backend, _ResolvedBackend) else resolve_backend(backend, foldseek_bin, lolalign_lib)
     query = _Source(query_paths, query_db, query_fsdb, query_entries)
@@ -916,7 +1053,7 @@ def lolalign_hits(
     if resolved.name != "foldseek" and (query.fsdb is not None or target.fsdb is not None):
         raise ValueError("Prebuilt Foldseek DBs require the foldseek backend")
 
-    shortlist = _shortlist(_read_hits(hits) if isinstance(hits, (str, os.PathLike)) else hits, top)
+    _report_shortlist(rule, len(shortlist), available, clipped)
     best: dict[tuple[str, str], LolAlignHit] = {}
     if shortlist:
         with ExitStack() as stack:
