@@ -1,4 +1,4 @@
-"""Remote-database proxy in webapp/server.py, tested against a mock upstream over real HTTP.
+"""Remote-database proxy in webapp/server.py, tested against an in-process HTTP upstream.
 
 Local searches run on a mini gallery built from tests/data/*.ent, so the test needs the
 sw_fast_0p_mmap binary ($ZEROP_BINARY, build_tm/bin/ or bin/). Set ZEROP_TEST_DB_CONFIG to a
@@ -6,19 +6,22 @@ real databases.json (SCOPe40 / CATH S40) to also check full-size local searches.
 """
 from __future__ import annotations
 
+import asyncio
+import io
 import json
 import os
-import socket
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.request
+from concurrent.futures import Future
 from pathlib import Path
 
 import pytest
 
 fastapi = pytest.importorskip("fastapi")
-pytest.importorskip("httpx")  # needed by fastapi.testclient
-uvicorn = pytest.importorskip("uvicorn")
+httpx = pytest.importorskip("httpx")
 
 from fastapi import FastAPI, Request  # noqa: E402
 from fastapi.responses import JSONResponse, PlainTextResponse  # noqa: E402
@@ -42,11 +45,12 @@ def _find_binary() -> Path | None:
 
 
 BINARY = _find_binary()
-pytestmark = pytest.mark.skipif(BINARY is None, reason="sw_fast_0p_mmap not built")
 
 
 # --------------------------------------------------------------------------- mock upstream
 class Upstream:
+    url = "http://backend.example.test"
+
     def __init__(self):
         self.calls: list[dict] = []
         self.mode = "ok"            # ok | unauthorized | slow | block | bad_json
@@ -64,11 +68,11 @@ class Upstream:
             if self.mode == "unauthorized" or not auth_ok(request):
                 return JSONResponse({"detail": "bad token"}, status_code=401)
             if self.mode == "slow":
-                await _asleep(3.0)
+                await asyncio.sleep(3.0)
             if self.mode == "block":
                 self.entered.set()
                 while not self.release.is_set():
-                    await _asleep(0.02)
+                    await asyncio.sleep(0.02)
             if self.mode == "bad_json":
                 return PlainTextResponse("not json")
             return {
@@ -108,37 +112,33 @@ class Upstream:
             return [{"sid": f"AF-{q.upper()}-F1", "sccs": "", "protein": "x", "L": 99}]
 
         self.app = app
-        sock = socket.socket()
-        sock.bind(("127.0.0.1", 0))
-        self.port = sock.getsockname()[1]
-        sock.close()
-        self.server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=self.port, log_level="warning"))
-        self.thread = threading.Thread(target=self.server.run, daemon=True)
-        self.thread.start()
-        for _ in range(200):
-            if self.server.started:
-                break
-            time.sleep(0.025)
-        assert self.server.started
 
-    @property
-    def url(self) -> str:
-        return f"http://127.0.0.1:{self.port}"
+    def urlopen(self, req: urllib.request.Request, *, timeout: float):
+        if not req.full_url.startswith(self.url + "/"):
+            raise urllib.error.URLError(ConnectionRefusedError("connection refused"))
 
-    def stop(self):
-        self.release.set()
-        self.server.should_exit = True
-        self.thread.join(timeout=5)
+        async def send():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app)) as client:
+                return await asyncio.wait_for(
+                    client.request(req.get_method(), req.full_url, headers=req.header_items(), content=req.data),
+                    timeout,
+                )
 
-
-async def _asleep(s: float):
-    import asyncio
-    await asyncio.sleep(s)
+        try:
+            res = asyncio.run(send())
+        except asyncio.TimeoutError as exc:
+            raise TimeoutError("upstream timed out") from exc
+        body = io.BytesIO(res.content)
+        if res.is_error:
+            raise urllib.error.HTTPError(req.full_url, res.status_code, res.reason_phrase, res.headers, body)
+        return body
 
 
 # --------------------------------------------------------------------------- fixtures
 @pytest.fixture(scope="module")
 def mini_db(tmp_path_factory) -> Path:
+    if BINARY is None:
+        pytest.skip("sw_fast_0p_mmap not built")
     td = tmp_path_factory.mktemp("minidb")
     entries = featurize_files(PDBS, workers=1)
     raw = zio.write_set(td / "src", entries, require_tier0=True)
@@ -148,11 +148,12 @@ def mini_db(tmp_path_factory) -> Path:
     return prefix
 
 
-@pytest.fixture(scope="module")
-def upstream():
+@pytest.fixture()
+def upstream(monkeypatch):
     u = Upstream()
+    monkeypatch.setattr(urllib.request, "urlopen", u.urlopen)
     yield u
-    u.stop()
+    u.release.set()
 
 
 def _make_client(mini_db: Path, upstream: Upstream, *, timeout: float = 30, max_parallel: int = 2,
@@ -214,7 +215,7 @@ def _remote_search_payload() -> dict:
     )
 
 
-def _direct_remote_db(monkeypatch, side_effect):
+def _direct_remote_db(monkeypatch, side_effect=None, **spec):
     from unittest.mock import Mock
     from webapp.engine import RemoteDatabase
 
@@ -224,9 +225,11 @@ def _direct_remote_db(monkeypatch, side_effect):
         kind="afdb",
         remote_url="http://127.0.0.1:9",
         remote_db="upstream_db",
+        **spec,
     ))
     request = Mock(side_effect=side_effect)
-    monkeypatch.setattr(rdb, "_request", request)
+    if side_effect is not None:
+        monkeypatch.setattr(rdb, "_request", request)
     return rdb, request
 
 
@@ -256,22 +259,27 @@ def test_remote_search_memory_cache_repeated_query(monkeypatch):
     assert res3["cached"] is True and "kind" not in res3["query"]
 
 
-@pytest.mark.parametrize("change", ["alpha", "query"])
+@pytest.mark.parametrize("change", ["alpha", "query", "name", "mode", "exclude", "topk"])
 def test_remote_search_memory_cache_key_bypasses(monkeypatch, change):
     def ok(*args, **kwargs):
         return _remote_search_payload()
 
     rdb, request = _direct_remote_db(monkeypatch, ok)
     ch = _direct_remote_chain()
-    rdb.search(ch, 10, 20, None, "3d", alpha=0.10)
+    kwargs = dict(qchain=ch, top=10, topk=20, exclude=None, mode="3d", alpha=0.10)
+    rdb.search(**kwargs)
     assert request.call_count == 1
     if change == "alpha":
-        rdb.search(ch, 10, 20, None, "3d", alpha=0.20)
+        kwargs["alpha"] = 0.20
+    elif change == "query":
+        kwargs["qchain"] = _direct_remote_chain(ch.pdb.replace("0.000", "1.000", 1))
+    elif change == "name":
+        ch.name = "other"
     else:
-        other = _direct_remote_chain(
-            "ATOM      1  CA  GLY A   1       1.000   0.000   0.000  1.00 50.00           C  \nEND\n"
-        )
-        rdb.search(other, 10, 20, None, "3d", alpha=0.10)
+        kwargs[change] = {"mode": "1d", "exclude": "AF-P00001-F1", "topk": 21}[change]
+    rdb.search(**kwargs)
+    assert request.call_count == 2
+    assert rdb.search(**kwargs)["cached"] is True
     assert request.call_count == 2
 
 
@@ -331,6 +339,235 @@ def test_remote_structure_pdb_memory_cache_never_stores_errors(monkeypatch):
     assert request.call_count == 2
     assert rdb.structure_pdb("missing") == text
     assert request.call_count == 2
+
+
+def _observe_followers(monkeypatch, count):
+    from webapp import engine
+
+    ready = threading.Event()
+    lock = threading.Lock()
+
+    class ObservedFuture(Future):
+        def result(self, timeout=None):
+            nonlocal count
+            with lock:
+                count -= 1
+                if count == 0:
+                    ready.set()
+            return super().result(timeout=5)
+
+    monkeypatch.setattr(engine, "Future", ObservedFuture)
+    return ready
+
+
+def _start_requests(count, call):
+    barrier = threading.Barrier(count)
+    results = [Future() for _ in range(count)]
+
+    def run(index):
+        try:
+            barrier.wait(timeout=5)
+            results[index].set_result(call(index))
+        except BaseException as exc:
+            results[index].set_exception(exc)
+
+    for index in range(count):
+        threading.Thread(target=run, args=(index,), daemon=True).start()
+    return results
+
+
+def _mock_remote_http(monkeypatch, handler):
+    from unittest.mock import Mock
+
+    urlopen = Mock(side_effect=handler)
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    return urlopen
+
+
+@pytest.mark.parametrize(("limit", "alpha"), [("0", 0.10), ("256", 0.10), ("256", 0.20)])
+def test_remote_search_single_flight(monkeypatch, limit, alpha):
+    monkeypatch.setenv("ZEROP_REMOTE_SEARCH_CACHE_MAX", limit)
+    followers = _observe_followers(monkeypatch, 7)
+
+    def respond(req, **kwargs):
+        assert req.get_method() == "POST" and req.full_url.endswith("/api/search")
+        assert json.loads(req.data)["alpha"] == alpha
+        assert followers.wait(5)
+        time.sleep(0.1)
+        return io.BytesIO(json.dumps(_remote_search_payload()).encode())
+
+    post = _mock_remote_http(monkeypatch, respond)
+    rdb, _ = _direct_remote_db(monkeypatch)
+    ch = _direct_remote_chain()
+
+    def search(_):
+        return rdb.search(ch, 10, 20, None, "3d", alpha)
+
+    results = [future.result(timeout=10) for future in _start_requests(8, search)]
+    assert post.call_count == 1
+    assert sum(result["cached"] for result in results) == 7
+    for result in results:
+        assert result["hits"][0]["sid"] == "AF-P00001-F1"
+        assert result["query"]["labels"][0] == "1"
+        assert result["timing_ms"]["kernel"] == 2400.0
+        result["hits"][0]["sid"] = "changed"
+        result["query"]["labels"][0] = "changed"
+        result["timing_ms"]["kernel"] = -1
+    again = search(0)
+    assert again["cached"] == (limit != "0")
+    assert again["hits"][0]["sid"] == "AF-P00001-F1"
+    assert again["query"]["labels"][0] == "1"
+    assert again["timing_ms"]["kernel"] == 2400.0
+    assert post.call_count == (2 if limit == "0" else 1)
+
+
+def test_remote_search_single_flight_reselects_alpha_and_top(monkeypatch):
+    followers = _observe_followers(monkeypatch, 7)
+    wide = ["first", "borderline"]
+    focused = ["focused", "first"]
+
+    def respond(method, path, *, body, timeout):
+        from webapp.engine import DISPLAY_CAP
+
+        assert followers.wait(5)
+        assert body["alpha"] in (0.10, 0.20) and body["top"] == DISPLAY_CAP and body["topk"] == 20
+        payload = _remote_search_payload()
+        payload.update(
+            hits=[
+                dict(sid="first", rank=1, p_fold=0.9, conformal_pass_by_alpha={"0.10": True, "0.20": True}),
+                dict(sid="borderline", rank=2, p_fold=0.3, conformal_pass_by_alpha={"0.10": True, "0.20": False}),
+            ],
+            extra_hits=[dict(sid="focused", p_fold=0.8, conformal_pass_by_alpha={"0.10": False, "0.20": True})],
+            conformal=dict(alpha=0.10, by_alpha={
+                "0.10": dict(alpha=0.10, sids=wide, n_stage1=25, n_high_confidence=1, selection="confident_borderline"),
+                "0.20": dict(alpha=0.20, sids=focused, n_stage1=12, n_high_confidence=2, selection="confident"),
+            }),
+        )
+        if body["alpha"] == 0.20:
+            first, borderline = payload["hits"]
+            focus, = payload["extra_hits"]
+            payload.update(hits=[dict(focus, rank=1), dict(first, rank=2)], extra_hits=[borderline])
+            payload["conformal"]["alpha"] = 0.20
+        return payload
+
+    rdb, post = _direct_remote_db(monkeypatch, respond)
+    ch = _direct_remote_chain()
+    settings = [(1, 0.10), (2, 0.10), (1, 0.20), (2, 0.20)] * 2
+
+    def search(index):
+        top, alpha = settings[index]
+        return rdb.search(ch, top, "20", "" if index % 2 else None, "3d", alpha)
+
+    results = [future.result(timeout=10) for future in _start_requests(8, search)]
+    for (top, alpha), result in zip(settings, results):
+        sids, alternate, stage1 = (wide, focused, 25) if alpha == 0.10 else (focused, wide, 12)
+        assert [h["sid"] for h in result["hits"]] == sids[:top]
+        assert [h["rank"] for h in result["hits"]] == list(range(1, top + 1))
+        assert [h["sid"] for h in result["extra_hits"]] == [sid for sid in alternate[:top] if sid not in sids[:top]]
+        assert all(h["conformal_pass"] for h in result["hits"])
+        cp = result["conformal"]
+        assert (cp["alpha"], cp["n_shown"], cp["display_cap"], result["stage1_topk"]) == (alpha, top, top, stage1)
+        assert cp["n_high_confidence"] == (1 if alpha == 0.10 else top)
+        assert cp["selection"] == ("confident_borderline" if alpha == 0.10 and top == 2 else "confident")
+        assert cp["by_alpha"]["0.10"]["sids"] == wide[:top]
+        assert cp["by_alpha"]["0.20"]["sids"] == focused[:top]
+    assert sum(result["cached"] for result in results) == 7
+    assert search(1)["cached"] and search(3)["cached"]
+    assert post.call_count == 1
+
+
+@pytest.mark.parametrize("limit", ["0", "512"])
+def test_remote_structure_single_flight(monkeypatch, limit):
+    monkeypatch.setenv("ZEROP_REMOTE_STRUCT_CACHE_MAX", limit)
+    followers = _observe_followers(monkeypatch, 4)
+    text = _direct_remote_chain().pdb
+
+    def respond(req, **kwargs):
+        assert req.get_method() == "GET" and req.full_url.endswith("/api/structure/upstream_db/AF-P00001-F1")
+        assert followers.wait(5)
+        time.sleep(0.1)
+        return io.BytesIO(text.encode())
+
+    get = _mock_remote_http(monkeypatch, respond)
+    rdb, _ = _direct_remote_db(monkeypatch)
+
+    def structure(_):
+        return rdb.structure_pdb("AF-P00001-F1")
+
+    assert [future.result(timeout=10) for future in _start_requests(5, structure)] == [text] * 5
+    assert get.call_count == 1
+    assert structure(0) == text
+    assert get.call_count == (2 if limit == "0" else 1)
+
+
+@pytest.mark.parametrize("operation", ["search", "structure"])
+def test_remote_single_flight_propagates_http_error_and_retries(monkeypatch, operation):
+    from webapp.engine import RemoteError
+
+    followers = _observe_followers(monkeypatch, 4)
+    ch = _direct_remote_chain()
+    payload = json.dumps(_remote_search_payload()).encode() if operation == "search" else ch.pdb.encode()
+
+    def flaky(req, **kwargs):
+        if upstream.call_count == 1:
+            assert followers.wait(5)
+            raise urllib.error.HTTPError(req.full_url, 503, "busy", {}, io.BytesIO(b"{}"))
+        return io.BytesIO(payload)
+
+    upstream = _mock_remote_http(monkeypatch, flaky)
+    rdb, _ = _direct_remote_db(monkeypatch)
+
+    def call(_):
+        if operation == "search":
+            return rdb.search(ch, 10, 20, None, "3d")["hits"][0]["sid"]
+        return rdb.structure_pdb("AF-P00001-F1")
+
+    for future in _start_requests(5, call):
+        with pytest.raises(RemoteError, match="backend is busy") as exc:
+            future.result(timeout=10)
+        assert exc.value.status == 503
+    assert upstream.call_count == 1
+    expected = "AF-P00001-F1" if operation == "search" else ch.pdb
+    assert call(0) == expected
+    assert upstream.call_count == 2
+    assert call(0) == expected
+    assert upstream.call_count == 2
+
+
+@pytest.mark.parametrize(("values", "expected"), [
+    ((None, None), (256, 512)),
+    ((" 3 ", "4"), (3, 4)),
+    (("0", "0"), (0, 0)),
+    (("-10", "-1"), (0, 0)),
+    (("invalid", "1.5"), (256, 512)),
+])
+def test_remote_cache_env_limits(monkeypatch, values, expected):
+    for name, value in zip(("ZEROP_REMOTE_SEARCH_CACHE_MAX", "ZEROP_REMOTE_STRUCT_CACHE_MAX"), values):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    rdb, _ = _direct_remote_db(monkeypatch)
+    assert (rdb.remote_cache_size, rdb.remote_struct_cache_size) == expected
+
+
+def test_remote_cache_limits_evict_least_recently_used(monkeypatch):
+    monkeypatch.setenv("ZEROP_REMOTE_SEARCH_CACHE_MAX", "2")
+    monkeypatch.setenv("ZEROP_REMOTE_STRUCT_CACHE_MAX", "invalid")
+    ch = _direct_remote_chain()
+
+    def respond(method, path, **kwargs):
+        return _remote_search_payload() if method == "POST" else ch.pdb
+
+    rdb, request = _direct_remote_db(monkeypatch, respond, remote_cache_size=1, remote_struct_cache_size=2)
+    assert (rdb.remote_cache_size, rdb.remote_struct_cache_size) == (2, 2)
+    for call in (lambda sid: rdb.search(ch, 10, 20, sid, "3d"), rdb.structure_pdb):
+        request.reset_mock()
+        for sid in ("a", "b", "a", "c", "a"):
+            call(sid)
+        assert request.call_count == 3
+        call("b")
+        assert request.call_count == 4
 
 
 def test_info_and_databases_list_remote(client):
@@ -442,6 +679,7 @@ def test_slow_remote_does_not_hold_local_slot(mini_db, upstream, monkeypatch):
     assert out["r"].status_code == 200
 
 
+@pytest.mark.skipif(BINARY is None, reason="sw_fast_0p_mmap not built")
 @pytest.mark.skipif(not os.environ.get("ZEROP_TEST_DB_CONFIG"), reason="set ZEROP_TEST_DB_CONFIG for full-size DBs")
 def test_full_size_local_dbs_with_remote_entry(upstream, monkeypatch):
     from webapp.engine import FastZeroPEngine
@@ -468,6 +706,7 @@ def test_full_size_local_dbs_with_remote_entry(upstream, monkeypatch):
 def test_remote_search_forwards_alpha_and_caps_rows(client, upstream):
     r = client.post("/api/search", files=_upload(PDBS[0]), data=dict(db="remote_db", alpha="0.20"))
     assert r.status_code == 200, r.text
+    assert len(upstream.calls) == 1
     assert upstream.calls[-1]["body"]["alpha"] == pytest.approx(0.20)
     assert upstream.calls[-1]["body"]["top"] == 200             # default safety cap, not a hit count
     r = client.post("/api/search", files=_upload(PDBS[0]), data=dict(db="remote_db", alpha="0.5"))

@@ -27,6 +27,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 import zlib
+from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -138,16 +139,18 @@ class _TTLCache:
         self._lock = threading.Lock()
 
     def get(self, key: tuple):
-        now = time.monotonic()
         with self._lock:
-            hit = self._data.get(key)
-            if hit is None:
-                return None
-            if now - hit[0] > self.ttl_s:
-                del self._data[key]
-                return None
-            self._data.move_to_end(key)
-            return hit[1]
+            return self._get_locked(key)
+
+    def _get_locked(self, key: tuple):
+        hit = self._data.get(key)
+        if hit is None:
+            return None
+        if time.monotonic() - hit[0] > self.ttl_s:
+            del self._data[key]
+            return None
+        self._data.move_to_end(key)
+        return hit[1]
 
     def put(self, key: tuple, value) -> None:
         with self._lock:
@@ -850,6 +853,53 @@ class RemoteError(Exception):
         self.detail = detail
 
 
+class _RemoteCache(_TTLCache):
+    """Volatile LRU that shares an active fetch among callers for the same key."""
+
+    def __init__(self, maxsize: int, ttl_s: float = math.inf):
+        super().__init__(maxsize, ttl_s)
+        self._flights: dict[tuple, Future] = {}
+
+    def get_or_fetch(self, key: tuple, fetch, *, cache_if=None):
+        with self._lock:
+            hit = self._get_locked(key)
+            if hit is not None:
+                return hit, True
+            flight = self._flights.get(key)
+            leader = flight is None
+            if leader:
+                flight = self._flights[key] = Future()
+
+        if not leader:
+            return flight.result(), True
+
+        error = None
+        try:
+            value = fetch()
+            if self.maxsize and (cache_if is None or cache_if(value)):
+                self.put(key, value)
+        except BaseException as exc:
+            error = exc
+            raise
+        finally:
+            with self._lock:
+                del self._flights[key]
+                if error is None:
+                    flight.set_result(value)
+                else:
+                    flight.set_exception(error)
+        return value, False
+
+
+def _remote_cache_limit(spec: dict, key: str, env: str, default: int) -> int:
+    for value in (os.environ.get(env), spec.get(key)):
+        try:
+            return max(0, int(value))
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return default
+
+
 class RemoteDatabase:
     """A database served by another 0p-compatible HTTP backend.
 
@@ -867,6 +917,9 @@ class RemoteDatabase:
     * ``GET {remote_url}/api/structure/{db}/{sid}`` returning PDB text.
     * ``GET {remote_url}/api/domains?db=&q=&limit=`` returning a list of
       ``{"sid", "sccs", "protein", "L"}``.
+
+    In-memory LRU limits can be set with ``ZEROP_REMOTE_SEARCH_CACHE_MAX`` (default 256)
+    and ``ZEROP_REMOTE_STRUCT_CACHE_MAX`` (default 512). Zero disables retention.
     """
 
     MAX_RESPONSE_BYTES = 64 * 1024 * 1024
@@ -889,44 +942,13 @@ class RemoteDatabase:
         self.default_topk: int = int(spec.get("default_topk", 1000))
         self.has_sva: bool = bool(spec.get("has_sva", False))
         self.slots = threading.BoundedSemaphore(max(1, int(spec.get("remote_max_parallel", 4))))
-        self.remote_cache_size = max(0, int(spec.get("remote_cache_size", 64)))
+        self.remote_cache_size = _remote_cache_limit(spec, "remote_cache_size", "ZEROP_REMOTE_SEARCH_CACHE_MAX", 256)
         self.remote_cache_ttl_s = float(spec.get("remote_cache_ttl_s", 86400))
-        self.remote_struct_cache_size = max(0, int(spec.get("remote_struct_cache_size", 256)))
-        self._search_cache: collections.OrderedDict[tuple, tuple[float, dict]] = collections.OrderedDict()
-        self._search_cache_lock = threading.Lock()
-        self._struct_cache: collections.OrderedDict[str, str] = collections.OrderedDict()
-        self._struct_cache_lock = threading.Lock()
-
-    def _search_cache_get(self, key: tuple, t0: float) -> dict | None:
-        now = time.monotonic()
-        with self._search_cache_lock:
-            hit = self._search_cache.get(key)
-            if hit is None:
-                return None
-            if now - hit[0] > self.remote_cache_ttl_s:
-                del self._search_cache[key]
-                return None
-            self._search_cache.move_to_end(key)
-            res = hit[1]
-        out = copy.deepcopy(res)
-        out["cached"] = True
-        out["seconds"] = 0.0
-        timing_ms = out.get("timing_ms")
-        if not isinstance(timing_ms, dict):
-            timing_ms = {}
-            out["timing_ms"] = timing_ms
-        timing_ms["total"] = round((time.monotonic() - t0) * 1000.0, 1)
-        return out
-
-    def _search_cache_put(self, key: tuple, res: dict) -> None:
-        if self.remote_cache_size <= 0:
-            return
-        snapshot = copy.deepcopy(res)
-        with self._search_cache_lock:
-            self._search_cache[key] = (time.monotonic(), snapshot)
-            self._search_cache.move_to_end(key)
-            while len(self._search_cache) > self.remote_cache_size:
-                self._search_cache.popitem(last=False)
+        self.remote_struct_cache_size = _remote_cache_limit(
+            spec, "remote_struct_cache_size", "ZEROP_REMOTE_STRUCT_CACHE_MAX", 512,
+        )
+        self._search_cache = _RemoteCache(self.remote_cache_size, self.remote_cache_ttl_s)
+        self._struct_cache = _RemoteCache(self.remote_struct_cache_size)
 
     def _token(self) -> str | None:
         if not self.token_env:
@@ -983,26 +1005,69 @@ class RemoteDatabase:
 
     def search(self, qchain: ChainInput, top: int, topk: int, exclude: str | None, mode: str,
                alpha: float = DEFAULT_ALPHA) -> dict:
-        # ``alpha`` asks the backend for conformal recall control at that risk level; ``top`` stays
-        # as a hard cap on returned rows and ``topk`` as a Stage-1 hint for older backends.
         t0 = time.monotonic()
+        cap = max(1, min(int(top), DISPLAY_CAP))
+        alpha = float(alpha)
+        topk = int(topk)
+        exclude = exclude or None
         cache_key = (
             hashlib.sha256(qchain.pdb.encode("utf-8")).hexdigest(),
-            int(top),
-            int(topk),
-            exclude or "",
+            qchain.name,
             mode,
-            round(float(alpha), 4),
+            exclude,
+            topk,
         )
-        cached = self._search_cache_get(cache_key, t0)
-        if cached is not None:
-            return cached
+
+        def fetch():
+            return alpha, self._fetch_search(qchain, topk, exclude, mode, alpha)
+
+        # A full-cap response can cover both supported operating points. Remember
+        # the upstream alpha for backends that return only their requested selection.
+        exact_key = (*cache_key, alpha)
+        if alpha in CONFORMAL_ALPHAS:
+            exact = self._search_cache.get(exact_key)
+            if exact is None:
+                (upstream_alpha, res), cached = self._search_cache.get_or_fetch(cache_key, fetch)
+            else:
+                upstream_alpha, res = exact
+                cached = True
+        else:
+            (upstream_alpha, res), cached = self._search_cache.get_or_fetch(exact_key, fetch)
+
+        out = self._select_search_hits(res, alpha, cap)
+        if out is None and alpha != upstream_alpha:
+            (_, res), cached = self._search_cache.get_or_fetch(exact_key, fetch)
+            out = self._select_search_hits(res, alpha, cap)
+        if out is None:
+            out = dict(res, hits=res["hits"][:cap])
+
+        # Copy the response after selecting rows so callers can annotate it independently.
+        out = copy.deepcopy(out)
+        q = out.get("query")
+        if not isinstance(q, dict):
+            q = {}
+        q.setdefault("L", len(qchain.seq))
+        q.setdefault("seq", qchain.seq)
+        q.setdefault("labels", list(qchain.labels))
+        out["query"] = q
+        if cached:
+            out["cached"] = True
+            out["seconds"] = 0.0
+            timing_ms = out.get("timing_ms")
+            if not isinstance(timing_ms, dict):
+                timing_ms = out["timing_ms"] = {}
+            timing_ms["total"] = round((time.monotonic() - t0) * 1000.0, 1)
+        else:
+            out.setdefault("cached", False)
+        return out
+
+    def _fetch_search(self, qchain: ChainInput, topk: int, exclude: str | None, mode: str, alpha: float) -> dict:
         body = dict(
             db=self.remote_db,
             query=dict(name=qchain.name, pdb=qchain.pdb),
-            top=int(top),
-            topk=int(topk),
-            alpha=float(alpha),
+            top=DISPLAY_CAP,
+            topk=topk,
+            alpha=alpha,
             mode=mode,
             exclude=exclude,
         )
@@ -1021,35 +1086,74 @@ class RemoteDatabase:
             res["hits"] = res["hits"][:DISPLAY_CAP]
         if not isinstance(res.get("conformal"), dict):
             res.pop("conformal", None)
-        # Tag calibrated rows the same way as local results so the browser can mark borderline hits
-        for h in res["hits"]:
-            if isinstance(h, dict) and "high_confidence" not in h and isinstance(h.get("p_fold"), (int, float)):
-                h["high_confidence"] = bool(h["p_fold"] >= P_CONFIDENT)
-        q = res.get("query")
-        if not isinstance(q, dict):
-            q = {}
-        q.setdefault("L", len(qchain.seq))
-        q.setdefault("seq", qchain.seq)
-        q.setdefault("labels", qchain.labels)
-        res["query"] = q
-        res.setdefault("cached", False)
-        self._search_cache_put(cache_key, res)
+        # Tag calibrated rows at either operating point for the browser's confidence display.
+        for rows in (res["hits"], res.get("extra_hits")):
+            if isinstance(rows, list):
+                for h in rows:
+                    if isinstance(h, dict) and "high_confidence" not in h and isinstance(h.get("p_fold"), (int, float)):
+                        h["high_confidence"] = bool(h["p_fold"] >= P_CONFIDENT)
         return res
 
+    @staticmethod
+    def _select_search_hits(res: dict, alpha: float, cap: int) -> dict | None:
+        """Assemble a response from the backend's ordered hit IDs at each operating point."""
+        conformal = res.get("conformal", {})
+        by_alpha = conformal.get("by_alpha")
+        ak = alpha_key(alpha)
+        if not isinstance(by_alpha, dict) or ak not in by_alpha:
+            return None
+        extra = res.get("extra_hits")
+        pool = {
+            h["sid"]: h
+            for h in res["hits"] + (extra if isinstance(extra, list) else [])
+            if isinstance(h, dict) and isinstance(h.get("sid"), str)
+        }
+        selections = {}
+        for key, sel in by_alpha.items():
+            if not isinstance(sel, dict) or not isinstance(sel.get("sids"), list):
+                continue
+            sids = sel["sids"][:cap]
+            if any(not isinstance(sid, str) or sid not in pool for sid in sids):
+                continue
+            selection = dict(sel, sids=sids, n_shown=len(sids))
+            if len(sids) < len(sel["sids"]) and sel.get("n_high_confidence") is not None:
+                n_high = sum(pool[sid].get("high_confidence") is True for sid in sids)
+                selection["n_high_confidence"] = n_high
+                if sel.get("selection") == "confident_borderline" and n_high == len(sids):
+                    selection["selection"] = "confident"
+            selections[key] = selection
+        if ak not in selections:
+            return None
+
+        cur = selections[ak]
+        hits = []
+        for rank, sid in enumerate(cur["sids"], 1):
+            row = dict(pool[sid], rank=rank)
+            flags = row.get("conformal_pass_by_alpha")
+            if isinstance(flags, dict) and ak in flags:
+                row["conformal_pass"] = flags[ak]
+            hits.append(row)
+        shown = set(cur["sids"])
+        extra_hits = []
+        for sel in selections.values():
+            for sid in sel["sids"]:
+                if sid not in shown:
+                    shown.add(sid)
+                    extra_hits.append(pool[sid])
+        conformal = dict(conformal, display_cap=cap, by_alpha=selections)
+        conformal.update({key: value for key, value in cur.items() if key != "sids"})
+        out = dict(res, hits=hits, extra_hits=extra_hits, conformal=conformal)
+        if "n_stage1" in cur:
+            out["stage1_topk"] = cur["n_stage1"]
+        return out
+
     def structure_pdb(self, sid: str) -> str:
-        with self._struct_cache_lock:
-            cached = self._struct_cache.get(sid)
-            if cached is not None:
-                self._struct_cache.move_to_end(sid)
-                return cached
         path = f"/api/structure/{urllib.parse.quote(self.remote_db, safe='')}/{urllib.parse.quote(sid, safe='')}"
-        text = self._request("GET", path, timeout=self.short_timeout, want_json=False)
-        if isinstance(text, str) and text.strip() and self.remote_struct_cache_size > 0:
-            with self._struct_cache_lock:
-                self._struct_cache[sid] = text
-                self._struct_cache.move_to_end(sid)
-                while len(self._struct_cache) > self.remote_struct_cache_size:
-                    self._struct_cache.popitem(last=False)
+        text, _ = self._struct_cache.get_or_fetch(
+            (sid,),
+            lambda: self._request("GET", path, timeout=self.short_timeout, want_json=False),
+            cache_if=lambda value: isinstance(value, str) and bool(value.strip()),
+        )
         return text
 
     def search_domains(self, q: str, limit: int = 12) -> list[dict]:
