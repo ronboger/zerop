@@ -223,7 +223,7 @@ STAGE1_MIN_K = FALLBACK_SHOW  # always score the nearest Stage-1 neighbours so t
 # operating point is an exact subset of that run, so the browser can switch 90% <-> 80% without
 # another search.
 ALPHA_WIDE = min(CONFORMAL_ALPHAS)
-SEARCH_CACHE_SIZE = int(os.environ.get("ZEROP_SEARCH_CACHE_SIZE", "32"))
+SEARCH_CACHE_SIZE = int(os.environ.get("ZEROP_SEARCH_CACHE_SIZE", "128"))
 SEARCH_CACHE_TTL_S = float(os.environ.get("ZEROP_SEARCH_CACHE_TTL_S", "3600"))
 
 
@@ -535,6 +535,7 @@ class MmapGallery:
         self.sva_table: str | None = spec.get("sva_table")
         self.sva = cal.SVALookup(self.sva_table) if self.sva_table else None
         self.default_topk: int = int(spec.get("default_topk", 1000))
+        self.stage1_max_k: int = max(0, int(spec.get("stage1_max_k", 0)))
 
         self._f_meta = open(f"{self.prefix}.meta", "rb")
         self._m_meta = mmap.mmap(self._f_meta.fileno(), 0, access=mmap.ACCESS_READ)
@@ -1576,6 +1577,19 @@ class FastZeroPEngine:
         self.slots = threading.BoundedSemaphore(max_parallel)
         # Bounded thread-safe LRU of finished searches (repeat queries and sensitivity switches)
         self._search_cache = _TTLCache(maxsize=SEARCH_CACHE_SIZE, ttl_s=SEARCH_CACHE_TTL_S)
+        self._cache_lock = threading.RLock()
+        try:
+            alias_size = int(os.environ.get("ZEROP_PUBLIC_ALIAS_CACHE_SIZE", "512"))
+        except (TypeError, ValueError, OverflowError):
+            alias_size = 512
+        self._public_aliases = _TTLCache(maxsize=max(0, alias_size), ttl_s=86400.0)
+        self._public_query_cache = _RemoteCache(
+            _remote_cache_bytes({}, "public_query_cache_mb", "ZEROP_PUBLIC_QUERY_CACHE_MB", 16),
+            lambda value: zlib.compress(json.dumps(value, separators=(",", ":")).encode("utf-8"), level=1),
+            lambda blob: json.loads(zlib.decompress(blob).decode("utf-8")),
+            self._cache_lock,
+            on_clear=self._clear_public_aliases,
+        )
         self.galleries: dict[str, MmapGallery] = {}
         self.remotes: dict[str, RemoteDatabase] = {}
         self.default_db: str | None = None
@@ -1747,6 +1761,112 @@ class FastZeroPEngine:
         h.update(np.ascontiguousarray(qchain.seg, dtype=np.int32).tobytes())
         return h.hexdigest()
 
+    def _clear_public_aliases(self) -> None:
+        self._public_aliases.clear()
+
+    def search_cache_key(
+        self,
+        qchain: ChainInput,
+        db_id: str | None,
+        top: int,
+        exclude: str | None,
+        mode: str,
+    ) -> tuple:
+        """Return the exact wide-search cache key used for a local database query."""
+        g = self.get_gallery(db_id)
+        cap = max(1, min(int(top or DISPLAY_CAP), DISPLAY_CAP))
+        use_3d = (mode != "1d") and self.has_tmalign
+        return (g.id, self.query_sha256(qchain), use_3d, exclude or "", cap)
+
+    def bind_public_id(
+        self,
+        db_id: str,
+        public_key: tuple,
+        cache_key: tuple,
+        query: dict | None = None,
+    ) -> None:
+        """Bind a normalized public structure key to an existing local-search cache key.
+
+        The alias is volatile in-RAM state only. Query metadata is compressed in a bounded
+        in-RAM cache so a repeat public-ID search can return before any download or parsing.
+        """
+        try:
+            g = self.get_gallery(db_id)
+        except KeyError:
+            return
+        public_key = tuple(public_key)
+        cache_key = tuple(cache_key)
+        if not public_key or len(cache_key) != 5 or cache_key[0] != g.id:
+            return
+        wants_meta = isinstance(query, dict)
+        if wants_meta:
+            try:
+                stored = self._public_query_cache.put(("public-query", cache_key), dict(query))
+            except (TypeError, ValueError):
+                stored = False
+            if not stored:
+                return
+        self._public_aliases.put((g.id, *public_key), (cache_key, wants_meta))
+
+    def lookup_public_id(self, db_id: str, public_key: tuple, alpha: float, top: int) -> dict | None:
+        """Return a cached local-database search for a public-ID key, without source I/O.
+
+        Aliases point at the alpha-independent wide search entry. The returned hit list is
+        reselected for the requested conformal alpha, and a smaller display cap is derived
+        from a larger cached run; a larger cap than the cached run is treated as a miss.
+        """
+        t0 = time.monotonic()
+        g = self.get_gallery(db_id)
+        conformal_operating_point(g.kind, alpha)   # validates alpha
+        public_key = tuple(public_key)
+        alias_key = (g.id, *public_key)
+        alias = self._public_aliases.get(alias_key)
+        if alias is None:
+            return None
+        if isinstance(alias, tuple) and len(alias) == 2 and isinstance(alias[1], bool):
+            cache_key, wants_meta = alias
+        else:
+            cache_key, wants_meta = alias, False
+        cache_key = tuple(cache_key)
+        if len(cache_key) != 5 or cache_key[0] != g.id:
+            self._public_aliases.discard(alias_key)
+            return None
+        cap = max(1, min(int(top), DISPLAY_CAP))
+        try:
+            cached_cap = int(cache_key[-1])
+        except (TypeError, ValueError):
+            cached_cap = 0
+        if cached_cap < cap:
+            return None
+        wide = self._search_cache.get(cache_key)
+        if not isinstance(wide, dict):
+            self._public_aliases.discard(alias_key)
+            return None
+
+        out = self._assemble(wide, float(alpha), cap=cap)
+        qchain_meta = wide.get("query_chain")
+        q = dict(qchain_meta) if isinstance(qchain_meta, dict) else {}
+        meta = self._public_query_cache.get(("public-query", cache_key))
+        if wants_meta and not isinstance(meta, dict):
+            self._public_aliases.discard(alias_key)
+            return None
+        if isinstance(meta, dict):
+            q.update(meta)
+        elif len(public_key) >= 3:
+            kind, ident, chain = public_key[:3]
+            q.setdefault("kind", kind)
+            q.setdefault("id", ident)
+            q.setdefault("label", str(ident) + (f" chain {chain}" if chain else ""))
+            q.setdefault("chain", chain or None)
+        out["query"] = q
+        out["cached"] = True
+        out["seconds"] = 0.0
+        timing_ms = out.get("timing_ms")
+        if not isinstance(timing_ms, dict):
+            timing_ms = out["timing_ms"] = {}
+        timing_ms["total"] = round((time.monotonic() - t0) * 1000.0, 1)
+        return out
+
     def search(
         self,
         qchain: ChainInput,
@@ -1779,7 +1899,7 @@ class FastZeroPEngine:
         cap = max(1, min(int(top or DISPLAY_CAP), DISPLAY_CAP))
         use_3d = (mode != "1d") and self.has_tmalign
         t_all = time.monotonic()
-        key = (g.id, self.query_sha256(qchain), use_3d, exclude or "", cap) if cache else None
+        key = self.search_cache_key(qchain, g.id, top, exclude, mode) if cache else None
         wide = self._search_cache.get(key) if key is not None else None
         cached = wide is not None
         if wide is None:
@@ -1793,17 +1913,23 @@ class FastZeroPEngine:
         return res
 
     @staticmethod
-    def _assemble(wide: dict, alpha: float) -> dict:
+    def _assemble(wide: dict, alpha: float, cap: int | None = None) -> dict:
         """Build the response for ``alpha`` from a cached wide run (shallow copies only)."""
         ak = alpha_key(alpha)
         by_alpha = wide["by_alpha"]
-        cur = by_alpha[ak]
+        wide_cap = int(wide["cap"])
+        out_cap = wide_cap if cap is None else max(1, min(int(cap), wide_cap))
+        selections = {
+            k: (sel if out_cap == wide_cap else dict(sel, sids=sel["sids"][:out_cap]))
+            for k, sel in by_alpha.items()
+        }
+        cur = selections[ak]
         pool_hits = wide["pool"]
         hits = [dict(pool_hits[sid], rank=i + 1, conformal_pass=pool_hits[sid]["conformal_pass_by_alpha"][ak])
                 for i, sid in enumerate(cur["sids"])]
         shown = set(cur["sids"])
         extra = []
-        for k, sel in by_alpha.items():
+        for k, sel in selections.items():
             for sid in sel["sids"]:
                 if sid not in shown:
                     shown.add(sid)
@@ -1813,19 +1939,19 @@ class FastZeroPEngine:
         conformal.update(
             stage1_lambda=round(cur["op"]["stage1_lambda"], 4),
             n_shown=len(hits),
-            display_cap=wide["cap"],
+            display_cap=out_cap,
             alpha_cutoffs={k: round(v["op"]["stage1_lambda"], 4) for k, v in by_alpha.items()},
             n_passing_by_alpha={k: v["n_conformal"] for k, v in by_alpha.items()},
             by_alpha={
-                k: dict({kk: vv for kk, vv in v.items() if kk not in ("op",)},
+                k: dict({kk: vv for kk, vv in selections[k].items() if kk not in ("op",)},
                         alpha=v["op"]["alpha"], recall_target=v["op"]["recall_target"],
                         stage1_lambda=round(v["op"]["stage1_lambda"], 4), heldout_cfnr=v["op"]["heldout_cfnr"],
-                        n_shown=len(v["sids"]))
+                        n_shown=len(selections[k]["sids"]))
                 for k, v in by_alpha.items()
             },
             wide_alpha=wide["wide_alpha"],
         )
-        out = {k: v for k, v in wide.items() if k not in ("pool", "by_alpha", "cap", "wide_alpha")}
+        out = {k: v for k, v in wide.items() if k not in ("pool", "by_alpha", "cap", "wide_alpha", "query_chain")}
         out.update(hits=hits, extra_hits=extra, conformal=conformal, timing_ms=dict(wide["timing_ms"]),
                    stage1_topk=cur["n_stage1"])
         return out
@@ -1860,7 +1986,6 @@ class FastZeroPEngine:
                     str(hits_tsv),
                     "--stage1-thresh", repr(float(wide_op["stage1_lambda"])),
                     "--stage1-min-k", str(min_k),
-                    "--stage1-max-k", "0",
                     "--threads", str(self.threads),
                     "--prec", "int8",
                     "--aa-weight", "1.4",
@@ -1873,6 +1998,8 @@ class FastZeroPEngine:
                     "--dump-top", str(len(CONFORMAL_ALPHAS) * cap + min_k),
                     "--timing-json", str(timing_json),
                 ]
+                if g.stage1_max_k > 0:
+                    cmd += ["--stage1-max-k", str(g.stage1_max_k)]
                 if use_3d:
                     cmd.append("--rescore3d")
                     if self.vec3d:
@@ -2028,6 +2155,7 @@ class FastZeroPEngine:
             by_alpha=by_alpha,
             cap=cap,
             wide_alpha=ALPHA_WIDE,
+            query_chain=dict(pdb=qchain.pdb, L=len(qchain.seq), seq=qchain.seq, labels=list(qchain.labels)),
         )
 
     def align(self, a: ChainInput, b: ChainInput, mode: str = "3d", acquire_slot: bool = True) -> dict:

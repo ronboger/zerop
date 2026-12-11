@@ -1085,6 +1085,96 @@ def test_remote_public_id_alias_normalizes_afdb_spellings(client, upstream, monk
     assert len(upstream.calls) == 1
 
 
+def test_local_public_id_alias_prefetch_skips_fetch_and_kernel(client, monkeypatch):
+    from unittest.mock import Mock
+    from webapp.engine import FastZeroPEngine
+    from webapp.server import GuardMiddleware
+
+    engine = next(m.kwargs["engine"] for m in client.app.user_middleware if m.cls is GuardMiddleware)
+    text = PDBS[0].read_text()
+    fetch_pdb = Mock(side_effect=lambda _: (text, "5xwy.pdb"))
+    monkeypatch.setattr(FastZeroPEngine, "fetch_pdb", staticmethod(fetch_pdb))
+    search = Mock(wraps=engine.search)
+    monkeypatch.setattr(engine, "search", search)
+
+    first = client.post("/api/search", data=dict(db="mini", structure_id="5XWY", alpha="0.10"))
+    assert first.status_code == 200, first.text
+    assert first.json()["cached"] is False
+    assert fetch_pdb.call_count == 1
+    assert search.call_count == 1
+    assert len(engine._public_aliases._data) == 1
+
+    second = client.post("/api/search", data=dict(db="mini", structure_id="5XWY", alpha="0.10"))
+    assert second.status_code == 200, second.text
+    assert second.json()["cached"] is True
+    assert second.json()["seconds"] == 0.0
+    assert second.json()["query"]["kind"] == "pdb"
+    assert second.json()["query"]["id"] == "5XWY"
+    assert "ATOM" in second.json()["query"]["pdb"] and second.json()["query"]["L"] > 50
+    assert [h["sid"] for h in second.json()["hits"]] == [h["sid"] for h in first.json()["hits"]]
+    assert fetch_pdb.call_count == 1 and search.call_count == 1
+
+    narrower = client.post("/api/search", data=dict(db="mini", structure_id="5XWY", alpha="0.20"))
+    assert narrower.status_code == 200, narrower.text
+    assert narrower.json()["cached"] is True
+    assert narrower.json()["conformal"]["alpha"] == pytest.approx(0.20)
+    assert narrower.json()["conformal"]["by_alpha"]["0.20"]["sids"]
+    assert fetch_pdb.call_count == 1 and search.call_count == 1
+
+    smaller = client.post("/api/search", data=dict(db="mini", structure_id="5XWY", alpha="0.10", top="1"))
+    assert smaller.status_code == 200, smaller.text
+    assert smaller.json()["cached"] is True
+    assert len(smaller.json()["hits"]) == 1
+    assert smaller.json()["conformal"]["display_cap"] == 1
+    assert fetch_pdb.call_count == 1 and search.call_count == 1
+
+    upload = client.post("/api/search", files=_upload(PDBS[0]), data=dict(db="mini", alpha="0.10"))
+    assert upload.status_code == 200, upload.text
+    assert upload.json()["cached"] is False
+    assert upload.json()["query"]["kind"] == "file"
+    assert fetch_pdb.call_count == 1 and search.call_count == 2
+    assert len(engine._public_aliases._data) == 1
+
+    again = client.post("/api/search", data=dict(db="mini", structure_id="5XWY", alpha="0.10"))
+    assert again.status_code == 200 and again.json()["cached"] is True
+    assert fetch_pdb.call_count == 1 and search.call_count == 2
+
+
+@pytest.mark.parametrize("stage1_max_k", [0, 5000])
+def test_local_stage1_max_k_forwarded_only_when_positive(mini_db, tmp_path, stage1_max_k):
+    from webapp.engine import FastZeroPEngine, parse_chain_text
+
+    log = tmp_path / "argv.jsonl"
+    wrapper = tmp_path / "wrap_kernel.py"
+    wrapper.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        f"with open({str(log)!r}, 'a') as fh:\n"
+        "    fh.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        f"os.execv({str(BINARY)!r}, [{str(BINARY)!r}] + sys.argv[1:])\n"
+    )
+    wrapper.chmod(0o755)
+    spec = dict(id="mini", label="Mini", kind="scope", prefix=str(mini_db), default=True)
+    if stage1_max_k:
+        spec["stage1_max_k"] = stage1_max_k
+    engine = FastZeroPEngine([spec], wrapper, threads=1)
+    assert engine.get_gallery("mini").stage1_max_k == stage1_max_k
+
+    log.write_text("")
+    ch = parse_chain_text(PDBS[0].read_text(), PDBS[0].name, None, "query")
+    res = engine.search(ch, "mini", top=5, cache=False)
+    assert res["hits"]
+    commands = [json.loads(line) for line in log.read_text().splitlines()]
+    search_commands = [args for args in commands if args[:1] == ["search"]]
+    assert len(search_commands) == 1
+    cmd = search_commands[0]
+    if stage1_max_k:
+        assert "--stage1-max-k" in cmd
+        assert cmd[cmd.index("--stage1-max-k") + 1] == str(stage1_max_k)
+    else:
+        assert "--stage1-max-k" not in cmd
+
+
 def test_local_search_still_works(client, upstream):
     r = client.post("/api/search", files=_upload(PDBS[0]), data=dict(db="mini", top="5", topk="5"))
     assert r.status_code == 200, r.text
