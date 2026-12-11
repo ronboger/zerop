@@ -834,6 +834,10 @@ function resultDbInfo(r) {
   return ((state.info && state.info.databases) || []).find(d => d.id === r.db) || { kind: r.db_kind };
 }
 
+function searchDbKind(r) {
+  return r.db_kind || resultDbInfo(r).kind || (activeDb() === r.db ? activeDbInfo()?.kind : undefined);
+}
+
 function clearDetail(title, desc) {
   state.pair = null; state.sel = null;
   $('#detail-title').textContent = title;
@@ -869,12 +873,17 @@ function showSearch(r, rt, keepSid = null) {
   $('#hits-card table').classList.toggle('no-prob', !hasProb);
   $('#pmin-wrap').hidden = !hasProb;
   $('#pmin-label').textContent = cath ? 'Min P(Topology)' : 'Min P(Fold)';
-  $('#th-cls').textContent = r.db_kind === 'afdb' ? 'Links' : r.db_kind === 'pdb' ? 'Description' : 'Classification';
-  $('#hits-card table').classList.toggle('kind-afdb', r.db_kind === 'afdb');
+  const afdb = searchDbKind(r) === 'afdb';
+  $('#th-cls').textContent = afdb || r.db_kind === 'pdb' ? 'Description' : 'Classification';
+  $('#hits-card table').classList.toggle('kind-afdb', afdb);
   $('#filter').value = '';
   state.sel = null;
   state.sort = { key: 'rank', dir: 1 };
   renderHits();
+  if (afdb) {
+    const topAccs = [...new Set(r.hits.map(h => extractUniprotAcc(h.sid)).filter(Boolean))].slice(0, UNIPROT_BATCH_SIZE);
+    if (topAccs.length) fetchUniprotBatch(topAccs).then(() => updateUniprotRows(r));
+  }
   const keep = keepSid && r.hits.find(h => h.sid === keepSid);
   if (r.hits.length) selectHit(keep || r.hits[0]);
   else {
@@ -904,12 +913,138 @@ function setSort(key) {
   renderHits();
 }
 
-// External-link helpers: UniProt accession of an AlphaFold entry, PDB code of a SCOPe / CATH / PDB hit.
-const UNIPROT_RE = new RegExp(`^(?:AF-)?(${UNIPROT})(?:-F\\d+)?(?:-model_v\\d+)?$`, 'i');
-function hitAccession(h) {
-  const m = String(h.sid || '').match(UNIPROT_RE);
-  return m ? m[1].toUpperCase() : '';
+// UniProt annotations are shared by the table and the selected hit for the lifetime of the page.
+const UNIPROT_RE = new RegExp(`^${UNIPROT}$`, 'i');
+const UNIPROT_BATCH_SIZE = 50;
+const UNIPROT_FIELDS = 'accession,protein_name,organism_name,gene_names,cc_function,xref_pfam,xref_interpro';
+const uniprotCache = new Map();
+const uniprotInflight = new Map();
+
+function extractUniprotAcc(sid) {
+  const acc = String(sid ?? '').trim().replace(/^AF-/i, '').replace(/-F\d+.*$|-model_v\d+$/i, '');
+  return UNIPROT_RE.test(acc) ? acc.toUpperCase() : '';
 }
+
+function normalizeUniprotEntry(entry, acc) {
+  const desc = entry.proteinDescription;
+  const domains = { Pfam: [], InterPro: [] };
+  for (const { database, id, properties } of entry.uniProtKBCrossReferences || []) {
+    if (database !== 'Pfam' && database !== 'InterPro') continue;
+    const entries = domains[database];
+    const pattern = database === 'Pfam' ? /^PF\d+$/ : /^IPR\d+$/;
+    if (entries.length >= 6 || !pattern.test(id) || entries.some(d => d.id === id)) continue;
+    entries.push({ id, name: properties?.find(p => p.key === 'EntryName')?.value || '' });
+  }
+  return {
+    acc,
+    reviewed: /\breviewed\b|Swiss-Prot/i.test(entry.entryType || ''),
+    name: desc?.recommendedName?.fullName?.value || desc?.submissionNames?.[0]?.fullName?.value ||
+      desc?.alternativeNames?.[0]?.fullName?.value || '',
+    organism: entry.organism?.scientificName || '',
+    gene: entry.genes?.[0]?.geneName?.value || '',
+    func: (entry.comments || []).filter(c => c.commentType === 'FUNCTION')
+      .flatMap(c => (c.texts || []).map(t => t.value)).filter(Boolean).join(' '),
+    pfam: domains.Pfam,
+    interpro: domains.InterPro,
+  };
+}
+
+async function requestUniprot(batch) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 6000);
+  try {
+    const url = `https://rest.uniprot.org/uniprotkb/accessions?accessions=${batch.join(',')}&fields=${UNIPROT_FIELDS}`;
+    const response = await fetch(url, { signal: ctrl.signal, credentials: 'omit' });
+    if (!response.ok) return null;
+    const { results } = await response.json();
+    if (!Array.isArray(results)) return null;
+    const entries = new Map();
+    for (const entry of results) {
+      const acc = extractUniprotAcc(entry?.primaryAccession);
+      if (batch.includes(acc)) entries.set(acc, normalizeUniprotEntry(entry, acc));
+    }
+    return entries;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchUniprotBatch(accs) {
+  const unique = [...new Set(accs.map(extractUniprotAcc).filter(Boolean))];
+  const pending = unique.filter(acc => !uniprotCache.has(acc) && !uniprotInflight.has(acc));
+  for (let i = 0; i < pending.length; i += UNIPROT_BATCH_SIZE) {
+    const batch = pending.slice(i, i + UNIPROT_BATCH_SIZE);
+    const request = requestUniprot(batch).then(entries => {
+      for (const acc of batch) {
+        uniprotCache.set(acc, entries?.get(acc) ?? null);
+        uniprotInflight.delete(acc);
+      }
+    });
+    for (const acc of batch) uniprotInflight.set(acc, request);
+  }
+  await Promise.all(new Set(unique.map(acc => uniprotInflight.get(acc)).filter(Boolean)));
+  const entries = unique.map(acc => uniprotCache.get(acc)).filter(Boolean);
+  return entries.length ? entries : null;
+}
+
+function uniprotRowHtml(meta) {
+  if (!meta || (!meta.name && !meta.organism)) return '';
+  const title = [meta.name, meta.organism].filter(Boolean).join(' · ');
+  const name = meta.name ? `<span class="fam-line">${esc(meta.name)}</span>` : '';
+  const organism = meta.organism ? `<small>${esc(meta.organism)}</small>` : '';
+  return `<div class="uniprot-row" title="${esc(title)}">${name}${organism}</div>`;
+}
+
+function updateUniprotRows(result) {
+  if (state.result !== result) return;
+  for (const cell of $$('#hits [data-uniprot-acc]')) {
+    if ($('.uniprot-row', cell)) continue;
+    const html = uniprotRowHtml(uniprotCache.get(cell.dataset.uniprotAcc));
+    if (html) cell.insertAdjacentHTML('afterbegin', html);
+  }
+}
+
+function uniprotDetailHtml(meta) {
+  if (!meta) return '';
+  const name = meta.name ? `<span class="uniprot-name">${esc(meta.name)}</span>` : '';
+  const reviewed = meta.reviewed ? '<span class="uniprot-reviewed">Swiss-Prot</span>' : '';
+  const heading = name || reviewed ? `<span class="uniprot-heading">${name}${reviewed}</span>` : '';
+  const organism = meta.organism ? `<i>${esc(meta.organism)}</i>` : '';
+  const gene = meta.gene ? `gene: ${esc(meta.gene)}` : '';
+  const source = [organism, gene].filter(Boolean).join(' · ');
+  const domainLink = (kind, { id, name }) =>
+    `<a class="xl" href="${esc(`https://www.ebi.ac.uk/interpro/entry/${kind}/${encodeURIComponent(id)}/`)}" target="_blank" rel="noopener" title="${esc(name ? `${name} (${id})` : id)}">${esc(name || id)}</a>`;
+  const domains = [...meta.pfam.map(d => domainLink('pfam', d)),
+    ...meta.interpro.slice(0, 6 - meta.pfam.length).map(d => domainLink('InterPro', d))].join('');
+  const summary = meta.func.length > 220 ? `${meta.func.slice(0, 220).replace(/\s+\S*$/, '')}…` : meta.func;
+  return heading + (source ? `<span class="uniprot-source">${source}</span>` : '') +
+    (domains ? `<span class="uniprot-domains">${domains}</span>` : '') +
+    (summary ? `<span class="uniprot-function" title="${esc(meta.func)}">${esc(summary)}</span>` : '');
+}
+
+function annotateSelectedHit(result, h, acc) {
+  const card = document.createElement('span');
+  card.className = 'uniprot-meta';
+  $('#detail-desc').append(card);
+  const show = meta => {
+    const html = uniprotDetailHtml(meta);
+    card.innerHTML = html;
+    card.hidden = !html;
+  };
+  if (uniprotCache.has(acc)) {
+    show(uniprotCache.get(acc));
+    return;
+  }
+  card.innerHTML = '<span class="muted">Loading UniProt annotation…</span>';
+  fetchUniprotBatch([acc]).then(entries => {
+    updateUniprotRows(result);
+    if (state.result === result && state.sel?.sid === h.sid && card.isConnected) show(entries?.[0]);
+  });
+}
+
+// External-link helper for SCOPe / CATH / PDB hits.
 function hitPdb(h) {
   if (h.pdb && /^[0-9][A-Za-z0-9]{3}$/.test(h.pdb)) return h.pdb.toUpperCase();
   const sid = String(h.sid || '');
@@ -947,7 +1082,7 @@ function renderHits() {
     const k = t ? state.hits.filter(h => h.p_fold != null && h.p_fold >= t).length : total;
     b.title = t ? `Show only hits with ${plab} ≥ ${Math.round(t * 100)}% (${k} of ${total})` : `Show all ${total} conformal hits`;
   });
-  const kind = r.db_kind;
+  const kind = searchDbKind(r);
   $$('#hits-card th[data-sort]').forEach(th => {
     const on = th.dataset.sort === state.sort.key;
     th.classList.toggle('sorted', on);
@@ -958,10 +1093,15 @@ function renderHits() {
   $('#hits').innerHTML = rows.length ? rows.map(h => {
     const tm = h.superposition ? h.superposition.tm_query : null;
     const sub = h.family ? [h.superfamily, h.fold].filter(Boolean).join(' · ') : (h.cl || '');
+    const acc = kind === 'afdb' ? extractUniprotAcc(h.sid) : '';
     let clsHtml;
-    if (kind === 'afdb') {
-      const acc = hitAccession(h);
-      clsHtml = acc ? `<span class="links">${xl(`https://alphafold.ebi.ac.uk/entry/${encodeURIComponent(acc)}`, 'AlphaFold', `Open ${acc} in AlphaFold DB`)}${xl(`https://www.uniprot.org/uniprotkb/${encodeURIComponent(acc)}/entry`, 'UniProt', `Open ${acc} in UniProt`)}</span>` : '<span class="na">-</span>';
+    if (acc) {
+      const encoded = encodeURIComponent(acc);
+      const af = xl(`https://alphafold.ebi.ac.uk/entry/${encoded}`, 'AlphaFold', `Open ${acc} in AlphaFold DB`);
+      const up = xl(`https://www.uniprot.org/uniprotkb/${encoded}/entry`, 'UniProt', `Open ${acc} in UniProt`);
+      clsHtml = `${uniprotRowHtml(uniprotCache.get(acc))}<span class="links">${af}${up}</span>`;
+    } else if (kind === 'afdb') {
+      clsHtml = '<span class="na">-</span>';
     } else if (kind === 'pdb' || (!h.family && !h.superfamily && !h.sccs)) {
       const title = h.title || h.description || (h.protein && h.protein !== h.sid ? h.protein : '') || '';
       const pdb = hitPdb(h);
@@ -978,7 +1118,7 @@ function renderHits() {
     return `<tr data-sid="${esc(h.sid)}" class="${cls}" tabindex="-1">
       <td class="num muted">${h.rank}${h.conformal_pass === false ? '<span class="cp-out" title="Below the conformal Stage-1 cutoff">†</span>' : ''}</td>
       <td class="dom"><span class="mono">${esc(h.sid)}</span>${prot ? `<small class="prot" title="${esc(prot)}">${esc(prot)}</small>` : ''}${species ? `<small title="${esc(species)}">${esc(species)}</small>` : ''}</td>
-      <td class="cls col-cls">${clsHtml}</td>
+      <td class="cls col-cls"${acc ? ` data-uniprot-acc="${esc(acc)}"` : ''}>${clsHtml}</td>
       <td class="col-p1">${probCell(h.p_fold)}</td>
       <td class="col-p2">${probCell(h.p_sfam)}</td>
       <td class="num col-score">${h.score != null ? h.score.toFixed(1) : '-'}</td>
@@ -994,16 +1134,13 @@ function renderHits() {
   });
 }
 
-function externalLinks(h, dbKind) {
+function externalLinks(h, dbKind, acc) {
   const links = [];
   if (dbKind === 'scope') links.push(`<a href="https://scop.berkeley.edu/sid=${encodeURIComponent(h.sid)}" target="_blank" rel="noopener">SCOPe</a>`);
   if (dbKind === 'cath') links.push(`<a href="https://www.cathdb.info/version/latest/domain/${encodeURIComponent(h.sid)}" target="_blank" rel="noopener">CATH</a>`);
-  if (dbKind === 'afdb') {
-    const acc = hitAccession(h);
-    if (acc) {
-      links.push(`<a href="https://alphafold.ebi.ac.uk/entry/${encodeURIComponent(acc)}" target="_blank" rel="noopener">AlphaFold DB ↗</a>`);
-      links.push(`<a href="https://www.uniprot.org/uniprotkb/${encodeURIComponent(acc)}/entry" target="_blank" rel="noopener">UniProt ↗</a>`);
-    }
+  if (acc) {
+    links.push(`<a href="https://alphafold.ebi.ac.uk/entry/${encodeURIComponent(acc)}" target="_blank" rel="noopener">AlphaFold DB ↗</a>`);
+    links.push(`<a href="https://www.uniprot.org/uniprotkb/${encodeURIComponent(acc)}/entry" target="_blank" rel="noopener">UniProt ↗</a>`);
   }
   const pdb = dbKind !== 'afdb' ? hitPdb(h) : '';
   if (pdb) links.push(`<a href="https://www.rcsb.org/structure/${encodeURIComponent(pdb)}" target="_blank" rel="noopener">RCSB ${esc(pdb)} ↗</a>`);
@@ -1013,14 +1150,17 @@ function externalLinks(h, dbKind) {
 async function selectHit(h) {
   if (!h) return;
   state.sel = h;
-  const dbId = state.result.db;
-  const dbKind = state.result.db_kind;
+  const result = state.result;
+  const dbId = result.db;
+  const dbKind = searchDbKind(result);
+  const acc = dbKind === 'afdb' ? extractUniprotAcc(h.sid) : '';
   $$('#hits tr').forEach(tr => tr.classList.toggle('sel', tr.dataset.sid === h.sid));
   $('#detail-title').textContent = `${state.query.label} ↔ ${h.sid}`;
   const lineage = [h.cl, h.fold, h.superfamily, h.family].filter(Boolean).join(' › ');
-  const ext = externalLinks(h, dbKind);
+  const ext = externalLinks(h, dbKind, acc);
   const sub = [lineage ? `<span class="muted">${esc(lineage)}</span>` : '', ext].filter(Boolean).join(' · ');
   $('#detail-desc').innerHTML = `<b>${esc(h.protein || h.sid)}</b>${h.species ? ' · ' + esc(h.species) : ''}${sub ? '<br>' + sub : ''}`;
+  if (acc) annotateSelectedHit(result, h, acc);
   // Dim the viewer until the hit's coordinates arrive, so title and 3D model never disagree.
   const wrap = $('#viewer-wrap');
   wrap.classList.add('loading'); viewerMsg('');
