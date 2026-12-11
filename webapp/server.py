@@ -757,6 +757,7 @@ def create_app(engine: FastZeroPEngine, static_dir: str | Path) -> FastAPI:
                 description=g.description,
                 n_domains=g.n_alignable,
                 default_topk=g.default_topk,
+                stage1_max_k=g.stage1_max_k,
                 has_sva=(g.sva is not None) and engine.has_tmalign and (not engine.vec3d) and (not engine.tm_fast1),
                 backend="local",
                 conformal={f"{a:.2f}": conformal_operating_point(g.kind, a) for a in CONFORMAL_ALPHAS},
@@ -891,8 +892,17 @@ def create_app(engine: FastZeroPEngine, static_dir: str | Path) -> FastAPI:
                 db_name = g.id
             except KeyError as e:
                 raise HTTPException(400, str(e))
-            ch, src = await load_slot(file, pdb_id, af_id, sid, g.id, chain, "query", structure_id)
             top = max(1, min(int(top), DISPLAY_CAP))
+            public_key = None
+            if (file is None or not file.filename) and not sid.strip():
+                public_key = _public_search_key(structure_id, pdb_id, af_id, chain, mode, exclude_self, topk)
+            if public_key is not None:
+                hit = await asyncio.to_thread(engine.lookup_public_id, g.id, public_key, alpha_v, top)
+                if hit is not None:
+                    _release_local_slot(request)
+                    status_code = 200
+                    return hit
+            ch, src = await load_slot(file, pdb_id, af_id, sid, g.id, chain, "query", structure_id)
             exclude = src["id"] if src.get("kind") == "gallery" and src.get("db") == g.id and exclude_self else None
             try:
                 res = await asyncio.to_thread(
@@ -901,6 +911,9 @@ def create_app(engine: FastZeroPEngine, static_dir: str | Path) -> FastAPI:
             except ValueError as e:
                 raise HTTPException(400, str(e))
             res["query"].update(shown(ch, src))
+            if public_key is not None and src["kind"] != "file":
+                cache_key = engine.search_cache_key(ch, g.id, top, exclude, mode)
+                engine.bind_public_id(g.id, public_key, cache_key, query=res["query"])
             status_code = 200
             return res
         except HTTPException as e:
