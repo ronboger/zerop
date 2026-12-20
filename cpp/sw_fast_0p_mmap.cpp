@@ -4421,7 +4421,8 @@ static inline void append_pre3d_line(std::string& dst,
 
 static constexpr const char* CPU_DIAG_FLAGS =
     "[--diag-d 256|512] [--diag-w W] [--diag-tstride S] [--diag-null-n N] "
-    "[--diag-null-list FILE] [--diag-seed N] [--diag-popcount auto|scalar|avx2]";
+    "[--diag-null-list FILE] [--diag-seed N] [--diag-popcount auto|scalar|avx2|avx512] "
+    "[--diag-target-parallel auto|0|1] [--diag-null-reuse 0|1]";
 
 static bool parse_cpu_diag_arg(const std::string& arg, int& i, int argc, char** argv,
                                zerop_diag_cpu::Options& opt) {
@@ -4429,7 +4430,8 @@ static bool parse_cpu_diag_arg(const std::string& arg, int& i, int argc, char** 
         arg != "--diag-w" && arg != "--diag-qstride" && arg != "--diag-tstride" &&
         arg != "--diag-query-mode" && arg != "--diag-null" && arg != "--diag-reducer" &&
         arg != "--diag-null-list" && arg != "--diag-null-n" && arg != "--diag-seed" &&
-        arg != "--diag-tau" && arg != "--diag-rev" && arg != "--diag-popcount") return false;
+        arg != "--diag-tau" && arg != "--diag-rev" && arg != "--diag-popcount" &&
+        arg != "--diag-target-parallel" && arg != "--diag-null-reuse") return false;
     if (++i == argc) throw std::runtime_error("missing value for " + arg);
     const std::string value = argv[i];
     auto as_int = [&](int& dest) {
@@ -4452,10 +4454,31 @@ static bool parse_cpu_diag_arg(const std::string& arg, int& i, int argc, char** 
     else if (arg == "--diag-null" && (value == "gaussian" || value == "empirical")) opt.empirical = value == "empirical";
     else if (arg == "--diag-reducer" && (value == "top1" || value == "top2_b32")) opt.top2 = value == "top1" ? 0 : 32;
     else if (arg == "--diag-rev" && (value == "0" || value == "1")) opt.reverse = value == "1";
-    else if (arg == "--diag-popcount" && (value == "auto" || value == "scalar" || value == "avx2"))
-        opt.popcount = value == "auto" ? 0 : value == "scalar" ? 1 : 2;
+    else if (arg == "--diag-popcount" && (value == "auto" || value == "scalar" || value == "avx2" || value == "avx512"))
+        opt.popcount = value == "auto" ? 0 : value == "scalar" ? 1 : value == "avx2" ? 2 : 3;
+    else if (arg == "--diag-target-parallel" && (value == "auto" || value == "0" || value == "1"))
+        opt.target_parallel = value == "auto" ? -1 : value == "1";
+    else if (arg == "--diag-null-reuse" && (value == "0" || value == "1")) opt.null_reuse = value == "1";
     else throw std::runtime_error("invalid value for " + arg);
     return true;
+}
+
+// Stage-1 diag kernel, schedule and work counters for --timing-json (no surrounding braces).
+static std::string diag_stats_json(const zerop_diag_cpu::Options& opt, const zerop_diag_cpu::Stats& st) {
+    std::ostringstream o;
+    o << std::setprecision(9)
+      << "  \"diag_kernel\": \"" << zerop_diag_cpu::kernel_name(opt) << "\",\n"
+      << "  \"diag_schedule\": \"" << (st.target_parallel ? "target_parallel" : "query_parallel") << "\",\n"
+      << "  \"diag_threads\": " << st.threads << ",\n"
+      << "  \"diag_null_reuse\": " << (opt.null_reuse ? "true" : "false") << ",\n"
+      << "  \"diag_phase_seconds\": {\"project\": " << st.project_s << ", \"null\": " << st.null_s
+      << ", \"weights\": " << st.weights_s << ", \"score\": " << st.score_s << ", \"rank\": " << st.rank_s << "},\n"
+      << "  \"diag_phase_clock\": \"" << (st.target_parallel ? "wall" : "thread_sum") << "\",\n"
+      << "  \"diag_targets_scanned\": " << st.scanned << ",\n"
+      << "  \"diag_targets_replayed\": " << st.replayed << ",\n"
+      << "  \"diag_null_records\": " << st.records << ",\n"
+      << "  \"diag_record_fallbacks\": " << st.record_fallbacks;
+    return o.str();
 }
 
 static void validate_cpu_diag(const zerop_diag_cpu::Options& opt, bool query) {
@@ -4532,6 +4555,7 @@ static int run_search(int argc, char** argv) {
     std::string dump_aln_path, exclude_name, dump_pre3d_path, bnb_cqr_path;
     std::string prec = "int8", stage1_mode = "tier0";
     zerop_diag_cpu::Options diag;
+    zerop_diag_cpu::Stats diag_stats;
     bool diag_flags = false, stage1_only = false;
     std::string isa_req = "auto";
     std::string gateMode = "sqrt_minl";
@@ -4679,6 +4703,7 @@ static int run_search(int argc, char** argv) {
     }
     if (threads < 1) throw std::runtime_error("invalid --threads");
     if (diag_mode && topk < 0) throw std::runtime_error("invalid --topk in diag mode");
+    if (diag_mode) (void)zerop_diag_cpu::select_kernel(diag);  // reject an unavailable --diag-popcount early
     if (stage1_only && (do3d || !dump_aln_path.empty() || !dump_pre3d_path.empty() || bnbExact || bnbCqrSet))
         throw std::runtime_error("--stage1-only conflicts with alignment and 3D output flags");
 
@@ -5061,7 +5086,7 @@ static int run_search(int argc, char** argv) {
         auto run = [&](auto dimension, auto ternary) {
             zerop_diag_cpu::search<decltype(dimension)::value, decltype(ternary)::value>(
                 qdb, tdb, diag_index, diag, q_dom_ids, self_tids, topk, stage1ThreshSet,
-                stage1Thresh, stage1MinK, stage1MaxK, cand_lists, cand_s1);
+                stage1Thresh, stage1MinK, stage1MaxK, cand_lists, cand_s1, &diag_stats);
         };
         auto width = [&](auto d) {
             if (diag.ternary) run(d, std::true_type{});
@@ -5108,7 +5133,9 @@ static int run_search(int argc, char** argv) {
             std::ofstream timing(timing_json_path);
             timing << "{\n  \"stage1_mode\": \"" << stage1_mode << "\",\n  \"queries\": " << q_dom_ids.size()
                    << ",\n  \"stage1_s\": " << seconds << ",\n  \"stage1_ms_per_query\": "
-                   << (q_dom_ids.empty() ? 0.0 : 1000.0 * seconds / q_dom_ids.size()) << "\n}\n";
+                   << (q_dom_ids.empty() ? 0.0 : 1000.0 * seconds / q_dom_ids.size());
+            if (diag_mode) timing << ",\n" << diag_stats_json(diag, diag_stats);
+            timing << "\n}\n";
             timing.close();
             if (!timing) throw std::runtime_error("cannot write Stage-1 timing JSON");
         }
@@ -6402,7 +6429,7 @@ static int run_search(int argc, char** argv) {
            << "  \"mode\": \"mmap_search\",\n"
            << "  \"prec\": \"" << prec << "\",\n"
            << "  \"isa\": \"" << resolved_isa << "\",\n"
-           << "  \"diag_popcount\": \"" << (diag_mode ? (zerop_diag_cpu::use_avx2(diag) ? "avx2_vpshufb_4way_qtile2" : "scalar_popcnt") : "none") << "\",\n"
+           << "  \"diag_popcount\": \"" << (diag_mode ? zerop_diag_cpu::kernel_name(diag) : "none") << "\",\n"
            << "  \"threads\": " << threads << ",\n"
            << "  \"n_targets\": " << tdb.hdr->n_doms << ",\n"
            << "  \"n_alignable_targets\": " << tdb.hdr->n_alignable << ",\n"
@@ -6451,6 +6478,7 @@ static int run_search(int argc, char** argv) {
            << "  \"internal_total_s\": " << total_s << ",\n"
            << "  \"internal_ms_per_query\": " << (Q_cnt > 0 ? 1000.0 * total_s / Q_cnt : 0.0) << ",\n"
            << "  \"stage1_ms_per_query\": " << (Q_cnt > 0 ? 1000.0 * stage1_s / Q_cnt : 0.0) << ",\n"
+           << (diag_mode ? diag_stats_json(diag, diag_stats) + ",\n" : std::string())
            << "  \"stage2_ms_per_query\": " << (Q_cnt > 0 ? 1000.0 * stage2_s / Q_cnt : 0.0) << "\n"
            << "}\n";
         jf.flush();
