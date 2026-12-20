@@ -694,6 +694,57 @@ static void cuda_check(cudaError_t err, const char* what) {
     if (err != cudaSuccess) throw std::runtime_error(std::string(what) + ": " + cudaGetErrorString(err));
 }
 #define CUDA_CHECK(x) cuda_check((x), #x)
+
+struct GpuEventTimer {
+    cudaEvent_t first = nullptr, second = nullptr;
+    bool active = false;
+    GpuEventTimer() = default;
+    GpuEventTimer(const GpuEventTimer&) = delete;
+    GpuEventTimer& operator=(const GpuEventTimer&) = delete;
+    GpuEventTimer(GpuEventTimer&& o) noexcept : first(o.first), second(o.second), active(o.active) {
+        o.first = o.second = nullptr;
+        o.active = false;
+    }
+    GpuEventTimer& operator=(GpuEventTimer&& o) noexcept {
+        if (this != &o) {
+            finish_noexcept();
+            first = o.first;
+            second = o.second;
+            active = o.active;
+            o.first = o.second = nullptr;
+            o.active = false;
+        }
+        return *this;
+    }
+    ~GpuEventTimer() { finish_noexcept(); }
+    void start(cudaStream_t stream) {
+        if (!first) {
+            CUDA_CHECK(cudaEventCreateWithFlags(&first, cudaEventDefault));
+            CUDA_CHECK(cudaEventCreateWithFlags(&second, cudaEventDefault));
+        }
+        CUDA_CHECK(cudaEventRecord(first, stream));
+        active = true;
+    }
+    void stop(cudaStream_t stream) {
+        if (active) CUDA_CHECK(cudaEventRecord(second, stream));
+    }
+    double finish() {
+        if (!active) return 0.0;
+        CUDA_CHECK(cudaEventSynchronize(second));
+        float ms = 0.0f;
+        CUDA_CHECK(cudaEventElapsedTime(&ms, first, second));
+        finish_noexcept();
+        return (double)ms * 1e-3;
+    }
+    void finish_noexcept() {
+        if (active) (void)cudaEventSynchronize(second);
+        if (first) (void)cudaEventDestroy(first);
+        if (second) (void)cudaEventDestroy(second);
+        first = second = nullptr;
+        active = false;
+    }
+};
+
 struct DevBuf {
     void* p = nullptr;
     size_t bytes = 0;
@@ -721,9 +772,25 @@ struct DevBuf {
     template<typename T> T* as() { return reinterpret_cast<T*>(p); }
     template<typename T> const T* as() const { return reinterpret_cast<const T*>(p); }
 };
+// Synchronous H2D on the default stream. A pageable cudaMemcpy may return once the source is
+// staged, before the final DMA lands, and default-stream work does not order cudaStreamNonBlocking
+// streams. Waiting for the default stream here makes the data visible to any stream when this
+// returns, so later launches on the diag score/build/select or featurizer streams never read
+// stale device memory. Use memcpy_h2d_on(..., stream) to order a copy on a consuming stream.
 static void memcpy_h2d(void* dst, const void* src, size_t bytes, MemTracker* tr) {
     CUDA_CHECK(cudaMemcpy(dst, src, bytes, cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaStreamSynchronize(0));
     if (tr) tr->h2d += bytes;
+}
+static void memcpy_h2d_async(void* dst, const void* src, size_t bytes, MemTracker* tr, cudaStream_t stream) {
+    CUDA_CHECK(cudaMemcpyAsync(dst, src, bytes, cudaMemcpyHostToDevice, stream));
+    if (tr) tr->h2d += bytes;
+}
+// Stream-ordered H2D on the consuming stream (pageable sources are staged before return, so the
+// host buffer may be reused at once); synchronous memcpy_h2d when stream is null.
+static void memcpy_h2d_on(void* dst, const void* src, size_t bytes, MemTracker* tr, cudaStream_t stream) {
+    if (stream) memcpy_h2d_async(dst, src, bytes, tr, stream);
+    else memcpy_h2d(dst, src, bytes, tr);
 }
 static void memcpy_d2h(void* dst, const void* src, size_t bytes) {
     CUDA_CHECK(cudaMemcpy(dst, src, bytes, cudaMemcpyDeviceToHost));
@@ -746,6 +813,49 @@ struct PinnedBuf {
     }
     template<typename T> T* as() { return reinterpret_cast<T*>(p); }
     template<typename T> const T* as() const { return reinterpret_cast<const T*>(p); }
+};
+
+struct PinnedCopyQueue {
+    static constexpr size_t slot_bytes = 8u << 20;
+    PinnedBuf slots[2];
+    cudaEvent_t done[2]{nullptr,nullptr};
+    bool used[2]{false,false};
+    int next=0;
+    PinnedCopyQueue()=default;
+    PinnedCopyQueue(const PinnedCopyQueue&)=delete;
+    PinnedCopyQueue& operator=(const PinnedCopyQueue&)=delete;
+    ~PinnedCopyQueue(){finish_noexcept();}
+    void ensure() {
+        if(done[0])return;
+        slots[0].reset(slot_bytes);
+        slots[1].reset(slot_bytes);
+        CUDA_CHECK(cudaEventCreateWithFlags(&done[0],cudaEventDisableTiming));
+        CUDA_CHECK(cudaEventCreateWithFlags(&done[1],cudaEventDisableTiming));
+    }
+    void copy_async(void* dst,const void* src,size_t bytes,cudaStream_t stream,MemTracker* tr) {
+        if(!bytes)return;
+        ensure();
+        const char* s=(const char*)src;
+        char* d=(char*)dst;
+        for(size_t off=0;off<bytes;off+=slot_bytes){
+            const size_t n=std::min(slot_bytes,bytes-off);
+            const int slot=next;
+            next^=1;
+            if(used[slot])CUDA_CHECK(cudaEventSynchronize(done[slot]));
+            std::memcpy(slots[slot].p,s+off,n);
+            CUDA_CHECK(cudaMemcpyAsync(d+off,slots[slot].p,n,cudaMemcpyHostToDevice,stream));
+            CUDA_CHECK(cudaEventRecord(done[slot],stream));
+            used[slot]=true;
+            if(tr)tr->h2d+=n;
+        }
+    }
+    void finish_noexcept() {
+        for(int z=0;z<2;z++){
+            if(used[z])(void)cudaEventSynchronize(done[z]);
+            if(done[z])(void)cudaEventDestroy(done[z]);
+            done[z]=nullptr;used[z]=false;
+        }
+    }
 };
 static inline bool parse_int_strict(const std::string& val, int& out) {
     try { size_t idx = 0; out = std::stoi(val, &idx); return idx == val.size(); }
@@ -836,18 +946,22 @@ __device__ inline uint64_t stage1_key(float x, uint32_t tid) {
     uint32_t ascending = (bits & 0x80000000u) ? ~bits : (bits | 0x80000000u);
     return ((uint64_t)(~ascending) << 32) | (uint64_t)tid;
 }
-static inline float decode_stage1_key_score(uint64_t key) {
+__host__ __device__ static inline float decode_stage1_key_score(uint64_t key) {
     uint32_t ascending = ~(uint32_t)(key >> 32);
     uint32_t bits = (ascending & 0x80000000u) ? (ascending & 0x7FFFFFFFu) : (~ascending);
     float x = 0.0f;
-    std::memcpy(&x, &bits, sizeof(float));
+    memcpy(&x, &bits, sizeof(float));
     return x;
 }
+__global__ void make_segment_offsets_kernel(int* __restrict offsets, int b, int tile_n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i <= b) offsets[i] = i * tile_n;
+}
+
 __global__ void make_stage1_keys_kernel(const float* __restrict scores,
                                         const uint32_t* __restrict target_len,
                                         const int* __restrict self_ids,
                                         uint64_t* __restrict keys,
-                                        uint32_t* __restrict vals,
                                         int tile_n, int batch_q, int ldc, uint32_t target0) {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx >= tile_n * batch_q) return;
@@ -857,7 +971,45 @@ __global__ void make_stage1_keys_kernel(const float* __restrict scores,
     float s = scores[(size_t)qi * ldc + local_t];
     bool valid = target_len[tid] > 0 && (int)tid != self_ids[qi] && isfinite(s);
     keys[idx] = valid ? stage1_key(s, tid) : UINT64_MAX;
-    vals[idx] = tid;
+}
+
+__global__ void compact_stage1_threshold_keys_kernel(const float* __restrict scores,
+                                                     const uint32_t* __restrict target_len,
+                                                     const int* __restrict self_ids,
+                                                     uint64_t* __restrict keys,
+                                                     int* __restrict counts,
+                                                     int tile_n, int batch_q, int ldc,
+                                                     uint32_t target0, float thresh, int K) {
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= tile_n * batch_q) return;
+    int qi = idx / tile_n;
+    int local_t = idx - qi * tile_n;
+    uint32_t tid = target0 + (uint32_t)local_t;
+    float s = scores[(size_t)qi * ldc + local_t];
+    bool valid = target_len[tid] > 0 && (int)tid != self_ids[qi] && isfinite(s);
+    if (valid && s >= thresh) {
+        const int pos = atomicAdd(counts + qi, 1);
+        if (pos < K) keys[(size_t)qi * K + pos] = stage1_key(s, tid);
+    }
+}
+
+__global__ void make_threshold_offsets_kernel(const int* __restrict counts,
+                                              int* __restrict offsets,
+                                              int* __restrict offsets_end,
+                                              int batch_q, int K) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i <= batch_q) offsets[i] = i * K;
+    if (i < batch_q) offsets_end[i] = i * K + min(counts[i], K);
+}
+
+__global__ void fill_stage1_key_tails_kernel(uint64_t* __restrict keys,
+                                             const int* __restrict counts,
+                                             int batch_q, int K, int Kout) {
+    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= batch_q * Kout) return;
+    const int q = idx / Kout;
+    const int pos = idx - q * Kout;
+    if (pos >= min(counts[q], Kout)) keys[(size_t)q * K + pos] = UINT64_MAX;
 }
 // Merge FP64 population moments without subtracting two nearly equal raw sums
 // of squares. A second score pass keeps device memory bounded by one tile.
@@ -905,22 +1057,36 @@ __global__ void diag_znorm_apply(float* scores,const uint32_t* lengths,uint32_t 
     }
 }
 
+__global__ void normalize_stage1_keys_kernel(uint64_t* __restrict keys,
+                                             const int* __restrict counts,
+                                             const DiagRowMoments* __restrict moments,
+                                             int batch_q, int K) {
+    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= batch_q * K) return;
+    const int q = idx / K;
+    const int pos = idx - q * K;
+    uint64_t key = keys[idx];
+    if (pos >= counts[q] || key == UINT64_MAX) {
+        keys[idx] = UINT64_MAX;
+        return;
+    }
+    const DiagRowMoments row = moments[q];
+    const double sd = row.n ? fmax(1e-6, sqrt(fmax(0.0, row.m2 / row.n))) : 1.0;
+    const float raw = decode_stage1_key_score(key);
+    const float z = row.n ? (float)((double(raw) - row.mean) / sd) : 0.0f;
+    keys[idx] = stage1_key(z, (uint32_t)key);
+}
+
 __global__ void merge_topk_kernel(const uint64_t* __restrict cur_keys,
-                                  const uint32_t* __restrict cur_vals,
                                   const uint64_t* __restrict tile_keys,
-                                  const uint32_t* __restrict tile_vals,
                                   uint64_t* __restrict out_keys,
-                                  uint32_t* __restrict out_vals,
                                   int* __restrict counts,
                                   int batch_q, int tile_n, int K) {
     int qi = blockIdx.x;
     if (qi >= batch_q) return;
     const uint64_t* ak = cur_keys + (size_t)qi * K;
-    const uint32_t* av = cur_vals + (size_t)qi * K;
     const uint64_t* bk = tile_keys + (size_t)qi * tile_n;
-    const uint32_t* bv = tile_vals + (size_t)qi * tile_n;
     uint64_t* ok = out_keys + (size_t)qi * K;
-    uint32_t* ov = out_vals + (size_t)qi * K;
     __shared__ int sh_na, sh_nb, sh_nout;
     if (threadIdx.x == 0) {
         int lo = 0, hi = tile_n;
@@ -953,8 +1119,7 @@ __global__ void merge_topk_kernel(const uint64_t* __restrict cur_keys,
         int ib = pos - ia;
         uint64_t ka = (ia < na) ? ak[ia] : UINT64_MAX;
         uint64_t kb = (ib < nb) ? bk[ib] : UINT64_MAX;
-        if (ka <= kb) { ok[pos] = ka; ov[pos] = av[ia]; }
-        else          { ok[pos] = kb; ov[pos] = bv[ib]; }
+        ok[pos] = ka <= kb ? ka : kb;
     }
 }
 
@@ -2821,45 +2986,60 @@ __global__ void packed_scale_norm_scan_kernel(const PackedResidue* __restrict re
 }
 
 struct Stage1Selector{
-    int B=0,K=0,tilecap=0,ldc=0,D0=0;
-    DevBuf qemb,scores,self,keys_in,vals_in,keys_out,vals_out,run_keys[2],run_vals[2],counts,offsets,cubtmp;
+    int B=0,K=0,Kout=0,tilecap=0,ldc=0,D0=0;
+    DevBuf qemb,scores,scores_alt,self,keys_in,keys_out,run_keys[2],counts,offsets,offsets_end,cubtmp;
     size_t cubbytes=0;bool ping=false;MemTracker* tr=nullptr;
+    int offsets_b=-1,offsets_tile_n=-1;
 
-    static size_t query_cub_bytes(int b,int tile_cap){
+    static size_t query_cub_bytes(int b,int tile_cap,int k=0){
+        const int64_t items=(int64_t)b*(int64_t)std::max(tile_cap,k);
         size_t bytes=0;
-        CUDA_CHECK(cub::DeviceSegmentedRadixSort::SortPairs(nullptr,bytes,
-            (const uint64_t*)nullptr,(uint64_t*)nullptr,(const uint32_t*)nullptr,(uint32_t*)nullptr,
-            (int64_t)b*(int64_t)tile_cap,b,(const int*)nullptr,(const int*)nullptr,0,64,nullptr));
+        CUDA_CHECK(cub::DeviceSegmentedRadixSort::SortKeys(nullptr,bytes,
+            (const uint64_t*)nullptr,(uint64_t*)nullptr,
+            items,b,(const int*)nullptr,(const int*)nullptr,0,64,nullptr));
         return std::max<size_t>(bytes,1);
     }
     static uint64_t estimate_bytes(int b,int k,int tile_cap,int d0,size_t cub_bytes){
         int ldc=(tile_cap+7)&~7;
         uint64_t total=0;
         total+=(uint64_t)b*d0*sizeof(uint16_t);
-        total+=(uint64_t)b*ldc*sizeof(float);
+        total+=(uint64_t)b*ldc*sizeof(float)*(d0?1u:2u);
         total+=(uint64_t)b*sizeof(int);
-        total+=(uint64_t)b*tile_cap*(sizeof(uint64_t)+sizeof(uint32_t))*2u;
-        if(k>0)total+=(uint64_t)b*k*(sizeof(uint64_t)+sizeof(uint32_t))*2u;
-        total+=(uint64_t)b*sizeof(int)+(uint64_t)(b+1)*sizeof(int);
+        total+=(uint64_t)b*tile_cap*sizeof(uint64_t)*2u;
+        if(k>0)total+=(uint64_t)b*k*sizeof(uint64_t)*2u;
+        total+=(uint64_t)b*sizeof(int)+(uint64_t)(b+1)*sizeof(int)*2u;
         total+=(uint64_t)cub_bytes;
         return total;
     }
-    void init(MemTracker* tracker,int b,int k,int tile_cap,int d0){
-        tr=tracker;B=b;K=k;tilecap=tile_cap;D0=d0;ldc=(tilecap+7)&~7;
-        qemb.tr=scores.tr=self.tr=keys_in.tr=vals_in.tr=keys_out.tr=vals_out.tr=counts.tr=offsets.tr=cubtmp.tr=tr;
-        for(int z=0;z<2;z++){run_keys[z].tr=tr;run_vals[z].tr=tr;}
+    void init(MemTracker* tracker,int b,int k,int tile_cap,int d0,bool extra_key=false){
+        tr=tracker;B=b;Kout=k;K=k+(extra_key&&k>0?1:0);tilecap=tile_cap;D0=d0;ldc=(tilecap+7)&~7;
+        // Every key buffer, CUB segment offset and launch index below is int32.
+        if(b<1||(int64_t)b*(int64_t)std::max(tilecap,K)>(int64_t)(std::numeric_limits<int>::max()/2))
+            throw std::runtime_error("Stage-1 selector batch x keys exceeds the signed 32-bit offset range");
+        qemb.tr=scores.tr=scores_alt.tr=self.tr=keys_in.tr=keys_out.tr=counts.tr=offsets.tr=offsets_end.tr=cubtmp.tr=tr;
+        for(int z=0;z<2;z++)run_keys[z].tr=tr;
         qemb.reset((size_t)B*D0*sizeof(uint16_t));scores.reset((size_t)B*ldc*sizeof(float));
+        if(!D0)scores_alt.reset((size_t)B*ldc*sizeof(float));
         self.reset((size_t)B*sizeof(int));
-        keys_in.reset((size_t)B*tilecap*sizeof(uint64_t));vals_in.reset((size_t)B*tilecap*sizeof(uint32_t));
-        keys_out.reset((size_t)B*tilecap*sizeof(uint64_t));vals_out.reset((size_t)B*tilecap*sizeof(uint32_t));
-        if(K>0)for(int z=0;z<2;z++){run_keys[z].reset((size_t)B*K*sizeof(uint64_t));run_vals[z].reset((size_t)B*K*sizeof(uint32_t));}
+        keys_in.reset((size_t)B*tilecap*sizeof(uint64_t));
+        keys_out.reset((size_t)B*tilecap*sizeof(uint64_t));
+        if(K>0)for(int z=0;z<2;z++)run_keys[z].reset((size_t)B*K*sizeof(uint64_t));
         counts.reset((size_t)B*sizeof(int));offsets.reset((size_t)(B+1)*sizeof(int));
-        cubbytes=query_cub_bytes(B,tilecap);cubtmp.reset(cubbytes);
+        offsets_end.reset((size_t)(B+1)*sizeof(int));
+        cubbytes=query_cub_bytes(B,tilecap,K);cubtmp.reset(cubbytes);
     }
-    void reset_batch(int b){ping=false;CUDA_CHECK(cudaMemset(counts.p,0,(size_t)b*sizeof(int)));}
-    void upload_offsets(int b,int tile_n){
-        std::vector<int> ho((size_t)b+1);for(int i=0;i<=b;i++)ho[i]=i*tile_n;
-        memcpy_h2d(offsets.p,ho.data(),(size_t)(b+1)*sizeof(int),tr);
+    // Enqueued on the stream that consumes counts (the diag select stream in diag mode), so the
+    // reset is ordered before merge/compaction and after earlier selector work on that stream.
+    void reset_batch(int b,cudaStream_t stream=nullptr){
+        ping=false;offsets_b=offsets_tile_n=-1;
+        CUDA_CHECK(cudaMemsetAsync(counts.p,0,(size_t)b*sizeof(int),stream));
+    }
+    float* score_slot(int slot) { return slot && scores_alt.p ? scores_alt.as<float>() : scores.as<float>(); }
+    void upload_offsets(int b,int tile_n,cudaStream_t stream=nullptr){
+        if(b==offsets_b&&tile_n==offsets_tile_n)return;
+        make_segment_offsets_kernel<<<(b+256)/256,256,0,stream>>>(offsets.as<int>(),b,tile_n);
+        CUDA_CHECK(cudaGetLastError());
+        offsets_b=b;offsets_tile_n=tile_n;
     }
     void score_tile_tier0(cublasHandle_t blas,const uint16_t* target_tile,
                           int tile_n,int b,bool exact_stage1,double& gemm_s){
@@ -2877,44 +3057,125 @@ struct Stage1Selector{
         CUDA_CHECK(cudaDeviceSynchronize());auto t1=std::chrono::steady_clock::now();
         gemm_s+=std::chrono::duration<double>(t1-t0).count();
     }
-    void select_tile(const uint32_t* target_len,int tile_n,int b,uint32_t target0,double& select_s){
-        auto t1=std::chrono::steady_clock::now();
+    GpuEventTimer select_tile(const uint32_t* target_len,int tile_n,int b,uint32_t target0,
+                              const float* score_matrix=nullptr,int score_ldc=0,cudaStream_t stream=nullptr){
+        if(!score_matrix){score_matrix=scores.as<float>();score_ldc=ldc;}
+        GpuEventTimer timer;
+        timer.start(stream);
         int items=tile_n*b,threads=256,blocks=(items+threads-1)/threads;
-        make_stage1_keys_kernel<<<blocks,threads>>>(scores.as<float>(),target_len,self.as<int>(),
-            keys_in.as<uint64_t>(),vals_in.as<uint32_t>(),tile_n,b,ldc,target0);
-        CUDA_CHECK(cudaGetLastError());upload_offsets(b,tile_n);
-        CUDA_CHECK(cub::DeviceSegmentedRadixSort::SortPairs(cubtmp.p,cubbytes,keys_in.as<uint64_t>(),keys_out.as<uint64_t>(),
-            vals_in.as<uint32_t>(),vals_out.as<uint32_t>(),items,b,offsets.as<int>(),offsets.as<int>()+1,0,64,nullptr));
+        make_stage1_keys_kernel<<<blocks,threads,0,stream>>>(score_matrix,target_len,self.as<int>(),
+            keys_in.as<uint64_t>(),tile_n,b,score_ldc,target0);
+        CUDA_CHECK(cudaGetLastError());upload_offsets(b,tile_n,stream);
+        CUDA_CHECK(cub::DeviceSegmentedRadixSort::SortKeys(cubtmp.p,cubbytes,keys_in.as<uint64_t>(),keys_out.as<uint64_t>(),
+            items,b,offsets.as<int>(),offsets.as<int>()+1,0,64,stream));
         if(K>0){
-            const uint64_t* ck=run_keys[ping?1:0].as<uint64_t>();const uint32_t* cv=run_vals[ping?1:0].as<uint32_t>();
-            uint64_t* ok=run_keys[ping?0:1].as<uint64_t>();uint32_t* ov=run_vals[ping?0:1].as<uint32_t>();
-            merge_topk_kernel<<<b,256>>>(ck,cv,keys_out.as<uint64_t>(),vals_out.as<uint32_t>(),ok,ov,counts.as<int>(),b,tile_n,K);
+            const uint64_t* ck=run_keys[ping?1:0].as<uint64_t>();
+            uint64_t* ok=run_keys[ping?0:1].as<uint64_t>();
+            merge_topk_kernel<<<b,256,0,stream>>>(ck,keys_out.as<uint64_t>(),ok,counts.as<int>(),b,tile_n,K);
             CUDA_CHECK(cudaGetLastError());ping=!ping;
         }
-        CUDA_CHECK(cudaDeviceSynchronize());auto t2=std::chrono::steady_clock::now();
-        select_s+=std::chrono::duration<double>(t2-t1).count();
+        timer.stop(stream);
+        return timer;
     }
     void process_tile(cublasHandle_t blas,const uint16_t* target_tile,const uint32_t* target_len,
                       int tile_n,int b,uint32_t target0,bool exact_stage1,double& gemm_s,double& select_s){
         score_tile_tier0(blas,target_tile,tile_n,b,exact_stage1,gemm_s);
-        select_tile(target_len,tile_n,b,target0,select_s);
+        auto timer=select_tile(target_len,tile_n,b,target0);
+        select_s+=timer.finish();
+    }
+
+    GpuEventTimer compact_threshold_tile(const uint32_t* target_len,int tile_n,int b,uint32_t target0,
+                                         const float* score_matrix,int score_ldc,float thresh,
+                                         cudaStream_t stream){
+        GpuEventTimer timer;
+        timer.start(stream);
+        int items=tile_n*b,threads=256,blocks=(items+threads-1)/threads;
+        compact_stage1_threshold_keys_kernel<<<blocks,threads,0,stream>>>(score_matrix,target_len,self.as<int>(),
+            run_keys[ping?1:0].as<uint64_t>(),counts.as<int>(),tile_n,b,score_ldc,target0,thresh,K);
+        CUDA_CHECK(cudaGetLastError());
+        timer.stop(stream);
+        return timer;
+    }
+    void download_raw_counts(int b,std::vector<int>& cnt){
+        cnt.assign((size_t)b,0);
+        memcpy_d2h(cnt.data(),counts.p,(size_t)b*sizeof(int));
+    }
+    GpuEventTimer finish_threshold_keys(int b,cudaStream_t stream){
+        GpuEventTimer timer;
+        timer.start(stream);
+        uint64_t* in=run_keys[ping?1:0].as<uint64_t>();
+        uint64_t* out=run_keys[ping?0:1].as<uint64_t>();
+        const int threads=256,blocks=(b+256)/256;
+        make_threshold_offsets_kernel<<<blocks,threads,0,stream>>>(counts.as<int>(),offsets.as<int>(),offsets_end.as<int>(),b,K);
+        CUDA_CHECK(cudaGetLastError());
+        CUDA_CHECK(cub::DeviceSegmentedRadixSort::SortKeys(cubtmp.p,cubbytes,in,out,
+            (int64_t)b*(int64_t)K,b,offsets.as<int>(),offsets_end.as<int>(),0,64,stream));
+        const int items=b*Kout,fill_blocks=(items+threads-1)/threads;
+        if(items)fill_stage1_key_tails_kernel<<<fill_blocks,threads,0,stream>>>(out,counts.as<int>(),b,K,Kout);
+        CUDA_CHECK(cudaGetLastError());
+        ping=!ping;
+        offsets_b=b;offsets_tile_n=K;
+        timer.stop(stream);
+        return timer;
+    }
+    static void ids_from_keys(const std::vector<uint64_t>& keys,std::vector<uint32_t>& vals){
+        vals.resize(keys.size());
+        for(size_t i=0;i<keys.size();i++)vals[i]=(uint32_t)keys[i];
+    }
+    void download_counts_and_keys(int b,std::vector<uint64_t>* keys,std::vector<int>& cnt){
+        cnt.assign((size_t)b,0);
+        if(Kout<=0)return;
+        memcpy_d2h(cnt.data(),counts.p,(size_t)b*sizeof(int));
+        for(int& n:cnt)n=std::min(n,Kout);
+        if(keys){
+            keys->assign((size_t)b*Kout,UINT64_MAX);
+            CUDA_CHECK(cudaMemcpy2D(keys->data(),(size_t)Kout*sizeof(uint64_t),
+                                    run_keys[ping?1:0].as<uint64_t>(),(size_t)K*sizeof(uint64_t),
+                                    (size_t)Kout*sizeof(uint64_t),(size_t)b,cudaMemcpyDeviceToHost));
+        }
+    }
+    bool normalize_retained_keys(int b,const DiagRowMoments* moments){
+        if(Kout<=0)return false;
+        uint64_t* in=run_keys[ping?1:0].as<uint64_t>();
+        uint64_t* out=run_keys[ping?0:1].as<uint64_t>();
+        const int items=b*K,threads=256,blocks=(items+threads-1)/threads;
+        normalize_stage1_keys_kernel<<<blocks,threads>>>(in,counts.as<int>(),moments,b,K);
+        CUDA_CHECK(cudaGetLastError());
+        upload_offsets(b,K);
+        CUDA_CHECK(cub::DeviceSegmentedRadixSort::SortKeys(cubtmp.p,cubbytes,in,out,
+            items,b,offsets.as<int>(),offsets.as<int>()+1,0,64,nullptr));
+        ping=!ping;
+        std::vector<int> cnt((size_t)b);
+        memcpy_d2h(cnt.data(),counts.p,(size_t)b*sizeof(int));
+        if(K==Kout)return false;
+        std::vector<uint64_t> boundary((size_t)b*2,UINT64_MAX);
+        const uint64_t* sorted=run_keys[ping?1:0].as<uint64_t>();
+        CUDA_CHECK(cudaMemcpy2D(boundary.data(),2*sizeof(uint64_t),
+                                sorted+(Kout-1),(size_t)K*sizeof(uint64_t),
+                                2*sizeof(uint64_t),(size_t)b,cudaMemcpyDeviceToHost));
+        bool tie=false;
+        for(int q=0;q<b;q++){
+            if(cnt[q]>Kout&&boundary[(size_t)q*2]!=UINT64_MAX&&boundary[(size_t)q*2+1]!=UINT64_MAX&&
+               decode_stage1_key_score(boundary[(size_t)q*2])==decode_stage1_key_score(boundary[(size_t)q*2+1]))tie=true;
+        }
+        return tie;
     }
     void download(int b,std::vector<uint32_t>& vals,std::vector<int>& cnt){
-        vals.assign((size_t)b*std::max(K,0),0);cnt.assign((size_t)b,0);if(K<=0)return;
-        memcpy_d2h(cnt.data(),counts.p,(size_t)b*sizeof(int));
-        memcpy_d2h(vals.data(),run_vals[ping?1:0].as<uint32_t>(),(size_t)b*K*sizeof(uint32_t));
+        vals.assign((size_t)b*std::max(Kout,0),0);cnt.assign((size_t)b,0);if(Kout<=0)return;
+        std::vector<uint64_t> keys;
+        download_counts_and_keys(b,&keys,cnt);
+        ids_from_keys(keys,vals);
     }
     void download_with_keys(int b,std::vector<uint64_t>& keys,std::vector<uint32_t>& vals,std::vector<int>& cnt){
-        keys.assign((size_t)b*std::max(K,0),UINT64_MAX);
-        vals.assign((size_t)b*std::max(K,0),0);cnt.assign((size_t)b,0);if(K<=0)return;
-        memcpy_d2h(cnt.data(),counts.p,(size_t)b*sizeof(int));
-        memcpy_d2h(keys.data(),run_keys[ping?1:0].as<uint64_t>(),(size_t)b*K*sizeof(uint64_t));
-        memcpy_d2h(vals.data(),run_vals[ping?1:0].as<uint32_t>(),(size_t)b*K*sizeof(uint32_t));
+        keys.assign((size_t)b*std::max(Kout,0),UINT64_MAX);
+        vals.assign((size_t)b*std::max(Kout,0),0);cnt.assign((size_t)b,0);if(Kout<=0)return;
+        download_counts_and_keys(b,&keys,cnt);
+        ids_from_keys(keys,vals);
     }
     void download_tile(int b,int tile_n,std::vector<uint64_t>& keys,std::vector<uint32_t>& vals){
-        keys.assign((size_t)b*tile_n,0);vals.assign((size_t)b*tile_n,0);
+        keys.assign((size_t)b*tile_n,0);
         memcpy_d2h(keys.data(),keys_out.p,(size_t)b*tile_n*sizeof(uint64_t));
-        memcpy_d2h(vals.data(),vals_out.p,(size_t)b*tile_n*sizeof(uint32_t));
+        ids_from_keys(keys,vals);
     }
 };
 
@@ -4106,6 +4367,7 @@ __global__ void diag_build_windows_kernel(const PackedResidue* __restrict pack,
                                           const DiagDomMeta* __restrict metas, int ndom,
                                           const uint32_t* __restrict signbits,
                                           int w, int d, int stride, uint64_t win_base, uint64_t win_end,
+                                          bool reverse_orientation,
                                           int8_t* __restrict codes, float* __restrict scales,
                                           uint8_t* __restrict confidence, uint8_t* __restrict nonzero,
                                           int8_t* __restrict negative, int* __restrict active) {
@@ -4135,7 +4397,9 @@ __global__ void diag_build_windows_kernel(const PackedResidue* __restrict pack,
         uint32_t local = (uint32_t)(win - (uint64_t)dm.win_begin);
         uint32_t pos = local * (uint32_t)stride;
         if ((confidence || nonzero) && tid < 32) {
-            const uint8_t p = tid < w && pos + tid < dm.L ? pack[dm.res_off + pos + tid].conf : 0;
+            const uint32_t rp = pos + (uint32_t)tid;
+            const uint64_t src = reverse_orientation ? (uint64_t)dm.L - 1u - rp : rp;
+            const uint8_t p = tid < w && rp < dm.L ? pack[dm.res_off + src].conf : 0;
             if (confidence) {
                 if (tid < conf_stride - (int)sizeof(uint32_t))
                     confidence[win * conf_stride + tid] = p;
@@ -4156,7 +4420,8 @@ __global__ void diag_build_windows_kernel(const PackedResidue* __restrict pack,
             float xv = 0.0f;
             uint32_t rp = pos + (uint32_t)ri;
             if (rp < dm.L) {
-                const PackedResidue* r = pack + dm.res_off + (uint64_t)rp;
+                const uint64_t src = reverse_orientation ? (uint64_t)dm.L - 1u - rp : rp;
+                const PackedResidue* r = pack + dm.res_off + src;
                 xv = __fmul_rn((float)r->feat[f], r->rscale);
                 if ((confidence || nonzero) && r->conf != 255)
                     xv = __fmul_rn(xv, (float)r->conf * (1.0f / 255.0f));
@@ -4278,22 +4543,24 @@ static void diag_alloc_matrix(DiagWindowMatrix& out, size_t domains, uint64_t wi
 static void diag_build_window_matrix(const PackedResidue* pack, const std::vector<DiagDomMeta>& hmeta,
                                      uint32_t dom_base, uint64_t win_base, uint64_t win_end,
                                      const uint32_t* signbits, int w, int d, int bits, int stride,
-                                     bool need_tsmax, MemTracker& mem, DiagWindowMatrix& out, bool ternary = false) {
+                                     bool need_tsmax, MemTracker& mem, DiagWindowMatrix& out, bool ternary = false,
+                                     bool reverse_orientation = false, cudaStream_t stream = nullptr,
+                                     bool synchronize = true) {
     if (hmeta.empty()) return;
     auto* meta = out.meta.as<DiagDomMeta>() + dom_base;
-    memcpy_h2d(meta, hmeta.data(), hmeta.size() * sizeof(DiagDomMeta), &mem);
+    memcpy_h2d_on(meta, hmeta.data(), hmeta.size() * sizeof(DiagDomMeta), &mem, stream);
     if (win_end != win_base) {
         unsigned grid = (unsigned)std::min<uint64_t>(4096, win_end - win_base);
         auto build = [&](auto width) {
-            diag_build_windows_kernel<decltype(width)::value><<<grid, 128>>>(
+            diag_build_windows_kernel<decltype(width)::value><<<grid, 128, 0, stream>>>(
                 pack, meta, (int)hmeta.size(), signbits, w, d, stride, win_base, win_end,
-                out.codes.as<int8_t>(), out.scales.as<float>(),
+                reverse_orientation, out.codes.as<int8_t>(), out.scales.as<float>(),
                 out.confidence.as<uint8_t>(), out.nonzero.as<uint8_t>(), nullptr, nullptr);
         };
         if (ternary) {
-            diag_build_windows_kernel<1, true><<<grid, 128>>>(
+            diag_build_windows_kernel<1, true><<<grid, 128, 0, stream>>>(
                 pack, meta, (int)hmeta.size(), signbits, w, d, stride, win_base, win_end,
-                out.codes.as<int8_t>(), nullptr, out.confidence.as<uint8_t>(), nullptr,
+                reverse_orientation, out.codes.as<int8_t>(), nullptr, out.confidence.as<uint8_t>(), nullptr,
                 out.negative.as<int8_t>(), out.active.as<int>());
         } else if (bits == 8) build(std::integral_constant<int, 8>{});
         else if (bits == 4) build(std::integral_constant<int, 4>{});
@@ -4301,13 +4568,13 @@ static void diag_build_window_matrix(const PackedResidue* pack, const std::vecto
         CUDA_CHECK(cudaGetLastError());
         if (need_tsmax && bits != 1) {
             grid = (unsigned)std::min<size_t>(1024, hmeta.size());
-            diag_tsmax_kernel<<<grid, 128>>>(meta, (int)hmeta.size(), out.scales.as<float>(),
+            diag_tsmax_kernel<<<grid, 128, 0, stream>>>(meta, (int)hmeta.size(), out.scales.as<float>(),
                                              out.rcp_tsmax.as<float>());
             CUDA_CHECK(cudaGetLastError());
         }
     }
     out.nwin = win_end;
-    CUDA_CHECK(cudaDeviceSynchronize());
+    if (synchronize) CUDA_CHECK(cudaDeviceSynchronize());
 }
 
 __device__ __forceinline__ int diag_unpack(const int8_t* codes, size_t i, int bits) {
@@ -4476,6 +4743,19 @@ __global__ void diag_compact_null_codes(const uint4* codes, const uint8_t* nonze
     for (int k = 0; k < words; ++k) out[slot * words + k] = codes[(size_t)row * words + k];
 }
 
+__global__ void diag_gather_null_codes(const int8_t* __restrict codes,
+                                       const DiagDomMeta* __restrict meta,
+                                       const uint32_t* __restrict ids,
+                                       const uint64_t* __restrict out_offsets,
+                                       int row_bytes, int8_t* __restrict out) {
+    const uint32_t id = ids[blockIdx.x];
+    const DiagDomMeta dm = meta[id];
+    const uint64_t bytes = (uint64_t)dm.nwin * row_bytes;
+    const uint64_t src = (uint64_t)dm.win_begin * row_bytes;
+    const uint64_t dst = out_offsets[blockIdx.x];
+    for (uint64_t i = threadIdx.x; i < bytes; i += blockDim.x) out[dst + i] = codes[src + i];
+}
+
 static DiagNullMoments diag_prepare_null(const MmapDB& tdb, const Options& opt,
                                          GpuPackStaging& packst, const uint32_t* signbits,
                                          cublasHandle_t blas, MemTracker& mem,
@@ -4631,7 +4911,6 @@ static void diag_prepare_empirical(DiagWindowMatrix& out, const Options& opt,
                                    DiagRuntimeState& rt, MemTracker& mem);
 
 static void diag_prepare_query_matrix(const PackedResidue* qpack,
-                                      const std::vector<PackedResidue>& qpack_host,
                                       bool reverse_orientation,
                                       const std::vector<uint64_t>& qoff,
                                       const std::vector<int>& qlens,
@@ -4642,18 +4921,8 @@ static void diag_prepare_query_matrix(const PackedResidue* qpack,
                                       MemTracker& mem,
                                       DiagWindowMatrix& out) {
     auto t0 = std::chrono::steady_clock::now();
-    DevBuf reverse_pack(&mem);
-    if (reverse_orientation) {
-        std::vector<PackedResidue> host(qpack_host.size());
-        for (size_t z = 0; z < qlens.size(); z++) {
-            uint64_t base = qoff[z];
-            int L = qlens[z];
-            for (int i = 0; i < L; i++) host[base + (uint64_t)i] = qpack_host[base + (uint64_t)(L - 1 - i)];
-        }
-        reverse_pack.reset(host.size() * sizeof(PackedResidue));
-        if (!host.empty()) memcpy_h2d(reverse_pack.p, host.data(), reverse_pack.bytes, &mem);
-        qpack = reverse_pack.as<PackedResidue>();
-    }
+    (void)qoff;
+    (void)qlens;
     diag_alloc_matrix(out, meta.size(), total_rows, 0, opt.diag_d, opt.diag_bits, mem,
                       opt.conf_weight ? diag_conf_storage_words(opt.diag_w) : 0);
     if (opt.diag_ternary) {
@@ -4662,8 +4931,8 @@ static void diag_prepare_query_matrix(const PackedResidue* qpack,
         out.active.reset(total_rows * sizeof(int));
     }
     diag_build_window_matrix(qpack, meta, 0, 0, total_rows, rt.signs.as<uint32_t>(),
-                             opt.diag_w, opt.diag_d, opt.diag_bits, opt.diag_qstride, false, mem, out, opt.diag_ternary);
-    reverse_pack.reset(0);
+                             opt.diag_w, opt.diag_d, opt.diag_bits, opt.diag_qstride,
+                             false, mem, out, opt.diag_ternary, reverse_orientation);
     if (opt.diag_empirical) diag_prepare_empirical(out, opt, rt, mem);
     else diag_compute_query_stats_gpu(out, opt.diag_d, opt.diag_bits, opt.diag_tau, blas, rt, mem);
     rt.build_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -4701,7 +4970,7 @@ struct DiagScoreParams {
     const float* rcp_tsmax;
     const DiagDomMeta* tmeta;
     DiagCellConfidence confidence;
-    int tile_n, batch_q, ldc, w, qstride, tstride, band, top2_band, orientations;
+    int tile_n, batch_q, ldc, forward_ldc, w, qstride, tstride, band, top2_band, orientations;
     uint64_t batch_reciprocal;
     uint32_t diag_cap, shared_slab_bytes;
     bool has_wide_pairs;
@@ -4713,9 +4982,9 @@ struct DiagScoreParams {
     bool top3;
 };
 
-__host__ __device__ static constexpr int diag_group_qrows(int d, int bits) {
-    // Bound the live A fragments for the 256D scaled-code kernels.
-    return bits != 1 && d == 256 ? 128 : 256;
+__host__ __device__ static constexpr int diag_group_qrows(int bits) {
+    // Scaled modes hold their per-window scales alongside the A fragments.
+    return bits == 1 ? 256 : 128;
 }
 
 __host__ __device__ static constexpr int diag_group_brows(int bits) {
@@ -4981,6 +5250,27 @@ static void diag_prepare_empirical(DiagWindowMatrix& out, const Options& opt,
     CUDA_CHECK(cudaDeviceSynchronize());
 }
 
+static double diag_positive_normal_quantile(double p) {
+    double lo = 0.0, hi = 1.0;
+    const double invsqrt2 = 1.0 / std::sqrt(2.0);
+    while (0.5 * std::erfc(hi * invsqrt2) > p) hi *= 2.0;
+    for (int i = 0; i < 100; i++) {
+        const double mid = 0.5 * (lo + hi);
+        if (0.5 * std::erfc(mid * invsqrt2) > p) lo = mid;
+        else hi = mid;
+    }
+    return lo;
+}
+
+static uint32_t diag_empirical_weight_bound(uint64_t null_windows, float tau) {
+    if (!null_windows) return 0;
+    const double p = 0.5 / ((double)null_windows + 1.0);
+    const double z = diag_positive_normal_quantile(p);
+    const double x = (z - (double)tau) * 256.0;
+    if (!(x > 0.0)) return 0;
+    return (uint32_t)std::min<double>(65535.0, std::floor(x) + 2.0);
+}
+
 enum DiagScoring { NativeDiag, EmpiricalBinary, EmpiricalTernary, GaussianTernary, GaussianTop3 };
 
 template<int Mode>
@@ -4988,6 +5278,9 @@ constexpr bool diag_uses_ternary = Mode == EmpiricalTernary || Mode == GaussianT
 
 template<int Mode>
 constexpr bool diag_uses_empirical = Mode == EmpiricalBinary || Mode == EmpiricalTernary;
+
+template<int Bits, int Mode>
+constexpr bool diag_pair_only = Mode == GaussianTernary || (Mode == GaussianTop3 && Bits == 8);
 
 #ifndef DIAG_V6_TER_QROWS
 #define DIAG_V6_TER_QROWS 256
@@ -5004,38 +5297,56 @@ constexpr bool diag_uses_empirical = Mode == EmpiricalBinary || Mode == Empirica
 
 template<int D, int BITS, int Mode>
 __host__ __device__ static constexpr int diag_scoring_group_rows() {
-    if constexpr (Mode == NativeDiag) return diag_group_qrows(D, BITS);
-    else if constexpr (Mode == EmpiricalBinary) return diag_group_qrows(D, BITS);
+    if constexpr (Mode == NativeDiag) return diag_group_qrows(BITS);
+    else if constexpr (Mode == EmpiricalBinary) return diag_group_qrows(BITS);
     else if constexpr (Mode == EmpiricalTernary) return D == 512 ? DIAG_V6_TER512_QROWS : DIAG_V6_TER_QROWS;
     else return 128;
 }
 
-template<int D, int BITS, bool LongQuery, int Mode>
+template<int D, int BITS, bool LongQuery, int Mode, bool FastTop2>
 __host__ __device__ static constexpr int diag_scoring_fragments() {
     if constexpr (Mode == NativeDiag) {
+        if constexpr (BITS == 8) return D == 128 ? 1 : 2;
+        if constexpr (BITS == 4) return (D == 256 || LongQuery) ? 1 : 2;
+        return LongQuery ? 1 : 2;
+    } else if constexpr (Mode == EmpiricalBinary) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
-        // Keep the 256D int8 MMA sweep below the two-CTA register limit.
-        if constexpr (BITS == 8) return 2;
+        if constexpr (!FastTop2) return 1;
 #endif
-        return BITS == 1 ? (D == 512 && LongQuery ? 2 : 4) :
-               BITS == 8 ? (D == 256 && !LongQuery ? 4 : 2) : (D == 256 ? 1 : 2);
-    }
-    else if constexpr (Mode == EmpiricalBinary)
-        return LongQuery ? 2 : 4;
-    else if constexpr (Mode == EmpiricalTernary)
-        return D == 512 ? DIAG_V6_TER512_FRAGS : DIAG_V6_TER_FRAGS;
-    else
+        return D == 512 && !FastTop2 ? 1 : (LongQuery ? 2 : 4);
+    } else if constexpr (Mode == EmpiricalTernary) {
+        return FastTop2 ? (D == 512 ? DIAG_V6_TER512_FRAGS : DIAG_V6_TER_FRAGS) : 1;
+    } else {
         return 1;
+    }
 }
 
 static inline int diag_plan_qrows(const Options& opt) {
     if (!opt.diag_ternary && !opt.diag_empirical && !opt.diag_top3)
-        return diag_group_qrows(opt.diag_d, opt.diag_bits);
+        return diag_group_qrows(opt.diag_bits);
     if (opt.diag_empirical && !opt.diag_ternary)
-        return diag_group_qrows(opt.diag_d, opt.diag_bits);
+        return diag_group_qrows(opt.diag_bits);
     if (opt.diag_empirical && opt.diag_ternary)
         return opt.diag_d == 512 ? DIAG_V6_TER512_QROWS : DIAG_V6_TER_QROWS;
     return 128;
+}
+
+// 64-bit offset row * stride for LUT/confidence rows (window ids are uint32, their products
+// with the row stride are not). Both forms below are the same exact 64-bit product; the form
+// only steers register allocation so the 128-register (2-CTA) grouped kernels stay spill-free:
+//  - sm_75/sm_86: one mul.wide.u32 at each use. volatile keeps the compiler from hoisting a
+//    64-bit product (two registers) per query row out of the unrolled emit/band loops, so only
+//    the 32-bit window id stays live (a plain multiply spills the 256D ternary grouped kernel).
+//  - sm_90+: a plain widening multiply (volatile asm there spills the EmpiricalBinary fast
+//    kernels instead).
+__device__ __forceinline__ uint64_t diag_row_offset(uint32_t row, uint32_t stride) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+    return (uint64_t)row * stride;
+#else
+    uint64_t off;
+    asm volatile("mul.wide.u32 %0, %1, %2;" : "=l"(off) : "r"(row), "r"(stride));
+    return off;
+#endif
 }
 
 __device__ __forceinline__ float diag_weight_value(int dot, float ts, DiagQueryRow row,
@@ -5071,7 +5382,7 @@ template<int D, int BITS, int Mode>
 __device__ __forceinline__ int diag_cell_weight_fast(int acc, float ts, const DiagQueryView& query,
                                                      uint32_t qwin, float tau) {
     if constexpr (diag_uses_empirical<Mode>) {
-        return query.lut[qwin * (D + 1) + acc];
+        return query.lut[diag_row_offset(qwin, D + 1) + acc];
     } else {
         if constexpr (BITS == 1) {
             const int active = diag_uses_ternary<Mode> ? query.active[qwin] : D;
@@ -5087,7 +5398,7 @@ __device__ __forceinline__ int diag_cell_weight_confidence_impl(int acc, float t
                                                         float tau) {
     float weight;
     if constexpr (diag_uses_empirical<Mode>) {
-        weight = (float)query.lut[qwin * (D + 1) + acc];
+        weight = (float)query.lut[diag_row_offset(qwin, D + 1) + acc];
     } else {
         if constexpr (BITS == 1) {
             const int active = diag_uses_ternary<Mode> ? query.active[qwin] : D;
@@ -5096,8 +5407,8 @@ __device__ __forceinline__ int diag_cell_weight_confidence_impl(int acc, float t
         weight = diag_weight_value(acc, ts, query.rows[qwin], query.precise + qwin, tau);
     }
     if (!(weight > 0.0f)) return 0;
-    const uint32_t* qw = query.confidence + qwin * (conf.words + 1);
-    const uint32_t* tw = conf.target + twin * (conf.words + 1);
+    const uint32_t* qw = query.confidence + diag_row_offset(qwin, conf.words + 1);
+    const uint32_t* tw = conf.target + diag_row_offset(twin, conf.words + 1);
     unsigned mass = 0;
     #pragma unroll 1
     for (int k = 0; k < conf.words; k++) mass = __dp4a(qw[k], tw[k], mass);
@@ -5135,7 +5446,7 @@ __device__ __forceinline__ int diag_cell_weight_inline(int acc, float ts, const 
                                                        const DiagCellConfidence& conf, float tau) {
     float weight;
     if constexpr (diag_uses_empirical<Mode>) {
-        weight = (float)query.lut[qwin * (D + 1) + acc];
+        weight = (float)query.lut[diag_row_offset(qwin, D + 1) + acc];
     } else {
         if constexpr (BITS == 1) {
             const int active = diag_uses_ternary<Mode> ? query.active[qwin] : D;
@@ -5145,8 +5456,8 @@ __device__ __forceinline__ int diag_cell_weight_inline(int acc, float ts, const 
     }
     if (!(weight > 0.0f)) return 0;
     if (conf.target) {
-        const uint32_t* qw = query.confidence + qwin * (conf.words + 1);
-        const uint32_t* tw = conf.target + twin * (conf.words + 1);
+        const uint32_t* qw = query.confidence + diag_row_offset(qwin, conf.words + 1);
+        const uint32_t* tw = conf.target + diag_row_offset(twin, conf.words + 1);
         unsigned mass = 0;
         #pragma unroll 1
         for (int k = 0; k < conf.words; k++) mass = __dp4a(qw[k], tw[k], mass);
@@ -5218,6 +5529,15 @@ __device__ __forceinline__ unsigned long long diag_finish_top2(
     for (int shift = 16; shift > 0; shift >>= 1)
         second = max(second, __shfl_down_sync(DIAG_WARP_MASK, second, shift));
     return first + (unsigned long long)second;
+}
+
+__device__ __forceinline__ void diag_bin_atomic_add(int* slab, int bin, int weight) {
+    atomicAdd(slab + bin, weight);
+}
+
+__device__ __forceinline__ void diag_bin_atomic_add(uint16_t* slab, int bin, int weight) {
+    uint32_t* word = reinterpret_cast<uint32_t*>(slab + (bin & ~1));
+    atomicAdd(word, (uint32_t)weight << ((bin & 1) * 16));
 }
 
 template<int D, int BITS, int Mode>
@@ -5515,10 +5835,10 @@ struct DiagGroupedParams {
     DiagCellConfidence confidence;
     DiagTargetSlices slices, fewer_slices;
     int tail_slice_qgroups;
-    int ldc, qstride, tstride, band, top2_band;
+    int ldc, forward_ldc, qstride, tstride, band, top2_band;
     int shared_bins, slab_stride;
     float tau;
-    int* slabs;
+    void* slabs;
     unsigned long long* forward;
     bool reverse;
     float* scores;
@@ -5550,13 +5870,13 @@ struct DiagGroupedRow {
     uint32_t packed;
 };
 
-template<int D, int BITS, int Strips, int Fragments, int Mode, bool UseConfidence>
+template<int D, int BITS, int Strips, int Fragments, int Mode, bool UseConfidence, typename Bin>
 __device__ __forceinline__ void diag_grouped_emit(
         const DiagGroupedParams& p,
         const int (&acc)[Strips][Fragments][2][2],
         const DiagGroupedRow (&rows)[diag_scoring_group_rows<D, BITS, Mode>() / 128][2],
         const float* scales, const uint32_t* t_info,
-        const int* pair_off, int* slab, int col0, int nt, uint32_t tbase,
+        const int* pair_off, Bin* slab, int col0, uint32_t tbase,
         uint32_t lane_mask, int tig) {
     constexpr uint32_t column_bits = (1u << (2 * Strips)) - 1u;
     #pragma unroll
@@ -5587,7 +5907,7 @@ __device__ __forceinline__ void diag_grouped_emit(
                             } else {
                                 weight = diag_cell_weight_fast<D, BITS, Mode>(cell, ts, p.query, row.index, p.tau);
                             }
-                            if (weight) atomicAdd(slab + bin, weight);
+                            if (weight) diag_bin_atomic_add(slab, bin, weight);
                         }
                     }
                 }
@@ -5596,14 +5916,14 @@ __device__ __forceinline__ void diag_grouped_emit(
     }
 }
 
-template<int D, int BITS, int Strips, int Fragments, int Mode>
+template<int D, int BITS, int Strips, int Fragments, int Mode, typename Bin, bool FastTop2 = false>
 __device__ __forceinline__ void diag_grouped_mma(
         const DiagGroupedParams& p,
         const uint32_t (&a)[diag_scoring_group_rows<D, BITS, Mode>() / 128][DiagMmaLayout<D, BITS>::steps][DiagMmaLayout<D, BITS>::a_regs],
         const uint32_t (&neg)[diag_scoring_group_rows<D, BITS, Mode>() / 128][DiagMmaLayout<D, BITS>::steps][DiagMmaLayout<D, BITS>::a_regs],
         const DiagGroupedRow (&rows)[diag_scoring_group_rows<D, BITS, Mode>() / 128][2],
         const int8_t* b, const float* scales, const uint32_t* t_info, const float* rcp,
-        const int* pair_off, int* slab, int col0, int nt, uint32_t tbase, int group, int tig) {
+        const int* pair_off, Bin* slab, int col0, int nt, uint32_t tbase, int group, int tig) {
     using M = DiagMmaLayout<D, BITS>;
     static_assert(Strips * Fragments * 4 <= 32);
     int acc[Strips][Fragments][2][2]{};
@@ -5659,12 +5979,17 @@ __device__ __forceinline__ void diag_grouped_mma(
         }
     }
     if (lane_mask) {
-        if (!p.confidence.target) {
+        if constexpr (FastTop2) {
             diag_grouped_emit<D, BITS, Strips, Fragments, Mode, false>(
-                p, acc, rows, scales, t_info, pair_off, slab, col0, nt, tbase, lane_mask, tig);
+                p, acc, rows, scales, t_info, pair_off, slab, col0, tbase, lane_mask, tig);
         } else {
-            diag_grouped_emit<D, BITS, Strips, Fragments, Mode, true>(
-                p, acc, rows, scales, t_info, pair_off, slab, col0, nt, tbase, lane_mask, tig);
+            if (!p.confidence.target) {
+                diag_grouped_emit<D, BITS, Strips, Fragments, Mode, false>(
+                    p, acc, rows, scales, t_info, pair_off, slab, col0, tbase, lane_mask, tig);
+            } else {
+                diag_grouped_emit<D, BITS, Strips, Fragments, Mode, true>(
+                    p, acc, rows, scales, t_info, pair_off, slab, col0, tbase, lane_mask, tig);
+            }
         }
     }
 }
@@ -5714,19 +6039,19 @@ __device__ __forceinline__ void diag_load_grouped_chunk(
     }
 }
 
-template<int D, int BITS, bool LongQuery, int Mode>
+template<int D, int BITS, bool LongQuery, int Mode, typename Bin, bool FastTop2 = false>
 __device__ __forceinline__ void diag_sweep_target_group(
         const DiagGroupedParams& p,
         const uint32_t (&a)[diag_scoring_group_rows<D, BITS, Mode>() / 128][DiagMmaLayout<D, BITS>::steps][DiagMmaLayout<D, BITS>::a_regs],
         const uint32_t (&neg)[diag_scoring_group_rows<D, BITS, Mode>() / 128][DiagMmaLayout<D, BITS>::steps][DiagMmaLayout<D, BITS>::a_regs],
         const DiagGroupedRow (&rows)[diag_scoring_group_rows<D, BITS, Mode>() / 128][2],
         int rows_left, const DiagGroup& tg, int8_t* smem, const uint32_t* t_info, const float* rcp,
-        const int* pair_off, int* slab, int tid) {
+        const int* pair_off, Bin* slab, int tid) {
     using M = DiagMmaLayout<D, BITS>;
     constexpr int brows = diag_group_brows(BITS), bstride = M::row_bytes + 16;
     constexpr int stage_bytes = brows * bstride;
     // Fit the accumulator tile and resident A fragments into 128 registers.
-    constexpr int fragments = diag_scoring_fragments<D, BITS, LongQuery, Mode>();
+    constexpr int fragments = diag_scoring_fragments<D, BITS, LongQuery, Mode, FastTop2>();
     const int lane = tid & 31, group = lane >> 2, tig = lane & 3;
     const int8_t* target = p.tcodes + (size_t)tg.win_begin * M::row_bytes;
     const float* scales = BITS == 1 ? nullptr : p.tscale + tg.win_begin;
@@ -5744,12 +6069,12 @@ __device__ __forceinline__ void diag_sweep_target_group(
             for (int half = 0; half < brows && col + half < trows; half += fragments * 8) {
                 if constexpr (diag_scoring_group_rows<D, BITS, Mode>() == 256) {
                     if (rows_left > 128 || (LongQuery && BITS == 8)) {
-                        diag_grouped_mma<D, BITS, 2, fragments, Mode>(p, a, neg, rows, b + half * bstride, scales, t_info, rcp,
+                        diag_grouped_mma<D, BITS, 2, fragments, Mode, Bin, FastTop2>(p, a, neg, rows, b + half * bstride, scales, t_info, rcp,
                                                               pair_off, slab, col + half, trows, tg.win_begin, group, tig);
                         continue;
                     }
                 }
-                diag_grouped_mma<D, BITS, 1, fragments, Mode>(p, a, neg, rows, b + half * bstride, scales, t_info, rcp,
+                diag_grouped_mma<D, BITS, 1, fragments, Mode, Bin, FastTop2>(p, a, neg, rows, b + half * bstride, scales, t_info, rcp,
                                                       pair_off, slab, col + half, trows, tg.win_begin, group, tig);
             }
         }
@@ -5759,7 +6084,12 @@ __device__ __forceinline__ void diag_sweep_target_group(
     }
 }
 
-template<int D, int BITS, bool LongQuery, int Mode>
+template<typename Bin>
+__device__ __forceinline__ void diag_zero_slab(Bin* slab, int bins, int tid) {
+    for (int i = tid; i < bins; i += DIAG_THREADS) slab[i] = 0;
+}
+
+template<int D, int BITS, bool LongQuery, int Mode, typename Bin, bool FastTop2 = false>
 __device__ __forceinline__ void diag_score_groups(DiagGroupedParams p) {
     using M = DiagMmaLayout<D, BITS>;
     constexpr int qrows_per_chunk = diag_scoring_group_rows<D, BITS, Mode>();
@@ -5790,8 +6120,9 @@ __device__ __forceinline__ void diag_score_groups(DiagGroupedParams p) {
     const int row0 = warp * 16;
     uint32_t a[strips][M::steps][M::a_regs]{}, neg[strips][M::steps][M::a_regs]{};
     DiagGroupedRow rows[strips][2]{};
-    if constexpr (!LongQuery)
+    if constexpr (!LongQuery) {
         diag_load_grouped_chunk<D, BITS, false, Mode>(p, qg, row0, rows, a, neg, group, tig);
+    }
     for (int gi = begin; gi < end; gi++) {
         const DiagGroup& tg = p.tgroups[gi];
         const int nt = tg.count;
@@ -5819,12 +6150,12 @@ __device__ __forceinline__ void diag_score_groups(DiagGroupedParams p) {
             pair_ids[qs * nt + ts] = tid;
         }
         const int bins = (qextent + nq) * nt + nq * textent;
-        int* slab = reinterpret_cast<int*>(grouped_smem + 2 * stage_bytes);
+        Bin* slab = reinterpret_cast<Bin*>(grouped_smem + 2 * stage_bytes);
         if constexpr (LongQuery) {
             if (bins > p.shared_bins)
-                slab = p.slabs + ((size_t)blockIdx.y * gridDim.x + blockIdx.x) * p.slab_stride;
+                slab = reinterpret_cast<Bin*>(p.slabs) + ((size_t)blockIdx.y * gridDim.x + blockIdx.x) * p.slab_stride;
         }
-        for (int i = tid; i < bins; i += DIAG_THREADS) slab[i] = 0;
+        diag_zero_slab(slab, sizeof(Bin) == 2 ? (bins + 1) & ~1 : bins, tid);
         // The first target-stage barrier also publishes t_info, the slab and the pair table.
         if constexpr (LongQuery) {
             // Each chunk stays in registers for a full TGroup sweep. The CTA
@@ -5833,11 +6164,11 @@ __device__ __forceinline__ void diag_score_groups(DiagGroupedParams p) {
                 uint32_t chunk_a[strips][M::steps][M::a_regs]{}, chunk_neg[strips][M::steps][M::a_regs]{};
                 DiagGroupedRow chunk_rows[strips][2]{};
                 diag_load_grouped_chunk<D, BITS, true, Mode>(p, qg, chunk + row0, chunk_rows, chunk_a, chunk_neg, group, tig);
-                diag_sweep_target_group<D, BITS, true, Mode>(p, chunk_a, chunk_neg, chunk_rows, qrows - chunk - row0,
+                diag_sweep_target_group<D, BITS, true, Mode, Bin, FastTop2>(p, chunk_a, chunk_neg, chunk_rows, qrows - chunk - row0,
                                                       tg, grouped_smem, t_info, rcp, pair_off, slab, tid);
             }
         } else {
-            diag_sweep_target_group<D, BITS, false, Mode>(p, a, neg, rows, qrows - row0,
+            diag_sweep_target_group<D, BITS, false, Mode, Bin, FastTop2>(p, a, neg, rows, qrows - row0,
                                                    tg, grouped_smem, t_info, rcp, pair_off, slab, tid);
         }
 
@@ -5845,30 +6176,38 @@ __device__ __forceinline__ void diag_score_groups(DiagGroupedParams p) {
         for (int pair = warp; pair < nq * nt; pair += DIAG_WARPS) {
             const int pi = pair_ids[pair];
             const int span = pair_span[pi];
-            const int* src = slab + pair_off[pi];
-            const auto first = diag_scan_bins(src, span, p.band, lane, 32);
+            const Bin* src = slab + pair_off[pi];
+            const auto first = diag_scan_bins(src, span, FastTop2 ? 0 : p.band, lane, 32);
             unsigned long long best;
-            if (Mode != NativeDiag && p.top3) {
-                const int qs = pi >> 3, ts = pi & 7;
-                const int qw = qs ? qg.win_end[qs - 1] : 0;
-                const int tw = ts ? tg.win_end[ts - 1] : 0;
-                const int offset = qg.extent_end[qs] - (qs ? qg.extent_end[qs - 1] : 0);
-                const size_t tbegin = (size_t)tg.win_begin + tw;
-                const DiagBandPair info{p.query, p.tcodes + tbegin * M::row_bytes,
-                    BITS == 1 ? nullptr : p.tscale + tbegin, p.confidence, qg.win_begin + qw, (uint32_t)tbegin,
-                    qg.win_end[qs] - qw, tg.win_end[ts] - tw, p.qstride, p.tstride, offset, p.tau};
-                best = diag_finish_top3<D, BITS, Mode>(src, span, first, p.top2_band, lane, info);
+            if constexpr (FastTop2) {
+                best = diag_finish_top2(src, span, first, p.top2_band, lane);
             } else {
-                best = diag_finish_top2(src, span, first, p.band ? 0 : p.top2_band, lane);
+                if (Mode != NativeDiag && p.top3) {
+                    const int qs = pi >> 3, ts = pi & 7;
+                    const int qw = qs ? qg.win_end[qs - 1] : 0;
+                    const int tw = ts ? tg.win_end[ts - 1] : 0;
+                    const int offset = qg.extent_end[qs] - (qs ? qg.extent_end[qs - 1] : 0);
+                    const size_t tbegin = (size_t)tg.win_begin + tw;
+                    const DiagBandPair info{p.query, p.tcodes + tbegin * M::row_bytes,
+                        BITS == 1 ? nullptr : p.tscale + tbegin, p.confidence, qg.win_begin + qw, (uint32_t)tbegin,
+                        qg.win_end[qs] - qw, tg.win_end[ts] - tw, p.qstride, p.tstride, offset, p.tau};
+                    best = diag_finish_top3<D, BITS, Mode>(src, span, first, p.top2_band, lane, info);
+                } else {
+                    best = diag_finish_top2(src, span, first, p.band ? 0 : p.top2_band, lane);
+                }
             }
             if (lane == 0) {
                 const int qi = qg.domain_begin + (pi >> 3), ti = tg.domain_begin + (pi & 7);
                 const size_t index = (size_t)qi * p.ldc + ti;
-                if (p.forward && !p.reverse) p.forward[index] = best;
-                else {
-                    const long long score = p.reverse ? (long long)p.forward[index] - (long long)best
-                                                      : (long long)best;
-                    p.scores[index] = (float)score * (1.0f / 256.0f);
+                if constexpr (FastTop2) {
+                    p.scores[index] = (float)(long long)best * (1.0f / 256.0f);
+                } else {
+                    if (p.forward && !p.reverse) p.forward[(size_t)qi * p.forward_ldc + ti] = best;
+                    else {
+                        const long long score = p.reverse ? (long long)p.forward[(size_t)qi * p.forward_ldc + ti] - (long long)best
+                                                          : (long long)best;
+                        p.scores[index] = (float)score * (1.0f / 256.0f);
+                    }
                 }
             }
         }
@@ -5878,12 +6217,27 @@ __device__ __forceinline__ void diag_score_groups(DiagGroupedParams p) {
 
 template<int D, int BITS, bool LongQuery>
 __global__ __launch_bounds__(DIAG_THREADS, 2) void diag_stage1_grouped_kernel(DiagGroupedParams p) {
-    diag_score_groups<D, BITS, LongQuery, NativeDiag>(p);
+    diag_score_groups<D, BITS, LongQuery, NativeDiag, int>(p);
 }
 
 template<int D, int BITS, bool LongQuery, int Mode>
 __global__ __launch_bounds__(DIAG_THREADS, 2) void diag_v6_group_kernel(DiagGroupedParams p) {
-    diag_score_groups<D, BITS, LongQuery, Mode>(p);
+    diag_score_groups<D, BITS, LongQuery, Mode, int>(p);
+}
+
+template<int D, int BITS, bool LongQuery, int Mode>
+__global__ __launch_bounds__(DIAG_THREADS, 2) void diag_v6_group_packed_kernel(DiagGroupedParams p) {
+    diag_score_groups<D, BITS, LongQuery, Mode, uint16_t>(p);
+}
+
+template<int D, int BITS, bool LongQuery, int Mode>
+__global__ __launch_bounds__(DIAG_THREADS, 2) void diag_v6_group_fast_kernel(DiagGroupedParams p) {
+    diag_score_groups<D, BITS, LongQuery, Mode, int, true>(p);
+}
+
+template<int D, int BITS, bool LongQuery, int Mode>
+__global__ __launch_bounds__(DIAG_THREADS, 2) void diag_v6_group_packed_fast_kernel(DiagGroupedParams p) {
+    diag_score_groups<D, BITS, LongQuery, Mode, uint16_t, true>(p);
 }
 
 struct DiagTargetTile {
@@ -5945,7 +6299,7 @@ static std::vector<DiagTargetTile> diag_plan_target_tiles(const MmapDB& db, cons
 static void diag_build_target_tile(const MmapDB& db, const DiagTargetTile& tile, const PackedResidue* pack,
                                    uint32_t meta_base, uint64_t win_base, uint64_t chunk_base,
                                    const uint32_t* signs, const Options& opt, MemTracker& mem,
-                                   DiagWindowMatrix& index) {
+                                   DiagWindowMatrix& index, cudaStream_t stream = nullptr, bool synchronize = true) {
     std::vector<uint64_t> offsets(tile.domains);
     std::vector<uint32_t> lengths(tile.domains);
     std::vector<uint8_t> alignable(tile.domains);
@@ -5961,7 +6315,8 @@ static void diag_build_target_tile(const MmapDB& db, const DiagTargetTile& tile,
     auto meta = diag_make_metas(offsets, lengths, alignable, opt.diag_w, opt.diag_tstride, nw, nch,
                                win_base, chunk_base);
     diag_build_window_matrix(pack, meta, meta_base, win_base, nw, signs,
-                             opt.diag_w, opt.diag_d, opt.diag_bits, opt.diag_tstride, true, mem, index);
+                             opt.diag_w, opt.diag_d, opt.diag_bits, opt.diag_tstride, true, mem, index,
+                             false, false, stream, synchronize);
 }
 
 static std::string csr_db_meta_checksum(const MmapDB& db) {
@@ -6173,7 +6528,8 @@ struct DiagIndexMapping : DiagIndexFile<MmapFile> {
         return dst/row_bytes;
     }
 
-    void upload(const DiagTargetTile& tile, DiagWindowMatrix& out, MemTracker& mem) {
+    void upload(const DiagTargetTile& tile, DiagWindowMatrix& out, MemTracker& mem, cudaStream_t stream = nullptr,
+                PinnedCopyQueue* pinned = nullptr) {
         const uint64_t start=targets()[tile.dom0].window, chunk=targets()[tile.dom0].chunk;
         const uint64_t end=uint64_t(tile.dom0)+tile.domains;
         const uint64_t windows=(end==hdr.targets?hdr.windows:targets()[end].window)-start;
@@ -6195,12 +6551,14 @@ struct DiagIndexMapping : DiagIndexFile<MmapFile> {
                 const uint64_t n=std::min(step,bytes-done);
                 verify_range(offset+done,n);
                 auto copy_start=std::chrono::steady_clock::now();
-                memcpy_h2d(static_cast<uint8_t*>(dst.p)+done,file.data+offset+done,n,&mem);
+                if(stream&&pinned)pinned->copy_async(static_cast<uint8_t*>(dst.p)+done,file.data+offset+done,n,stream,&mem);
+                else if(stream)memcpy_h2d_async(static_cast<uint8_t*>(dst.p)+done,file.data+offset+done,n,&mem,stream);
+                else memcpy_h2d(static_cast<uint8_t*>(dst.p)+done,file.data+offset+done,n,&mem);
                 transfer_s+=std::chrono::duration<double>(std::chrono::steady_clock::now()-copy_start).count();
                 if(evict_after_upload)file.evict_range(offset+done,n);
             }
         };
-        memcpy_h2d(out.meta.p,meta.data(),meta.size()*sizeof(DiagDomMeta),&mem);
+        memcpy_h2d_on(out.meta.p,meta.data(),meta.size()*sizeof(DiagDomMeta),&mem,stream);
         if(out.confidence.p && windows){
             // The inverse mass is derived from window length in both formats.
             const size_t width=diag_conf_words(hdr.w)*sizeof(uint32_t);
@@ -6212,7 +6570,7 @@ struct DiagIndexMapping : DiagIndexFile<MmapFile> {
             uint64_t first=0, filled=0;
             auto flush=[&]{
                 const auto copy_start=std::chrono::steady_clock::now();
-                memcpy_h2d(out.confidence.as<uint8_t>()+first*stride,confidence.data(),filled*stride,&mem);
+                memcpy_h2d_on(out.confidence.as<uint8_t>()+first*stride,confidence.data(),filled*stride,&mem,stream);
                 transfer_s+=std::chrono::duration<double>(std::chrono::steady_clock::now()-copy_start).count();
                 first+=filled;
                 filled=0;
@@ -6470,7 +6828,7 @@ struct DiagDeviceGroups {
     DevBuf groups, fallback, rcp;
     int count = 0, fallback_count = 0;
 
-    void upload(const DiagHostGroups& host, const float* scales, MemTracker& mem) {
+    void upload(const DiagHostGroups& host, const float* scales, MemTracker& mem, cudaStream_t stream = nullptr) {
         groups.tr = fallback.tr = rcp.tr = &mem;
         count = (int)host.groups.size();
         fallback_count = (int)host.fallback.size();
@@ -6478,12 +6836,18 @@ struct DiagDeviceGroups {
         const size_t fallback_bytes = host.fallback.size() * sizeof(int);
         if (groups.bytes < group_bytes) groups.reset(group_bytes);
         if (fallback.bytes < fallback_bytes) fallback.reset(fallback_bytes);
-        if (count) memcpy_h2d(groups.p, host.groups.data(), group_bytes, &mem);
-        if (fallback_count) memcpy_h2d(fallback.p, host.fallback.data(), fallback_bytes, &mem);
+        if (count) {
+            if (stream) memcpy_h2d_async(groups.p, host.groups.data(), group_bytes, &mem, stream);
+            else memcpy_h2d(groups.p, host.groups.data(), group_bytes, &mem);
+        }
+        if (fallback_count) {
+            if (stream) memcpy_h2d_async(fallback.p, host.fallback.data(), fallback_bytes, &mem, stream);
+            else memcpy_h2d(fallback.p, host.fallback.data(), fallback_bytes, &mem);
+        }
         if (scales && count) {
             const size_t rcp_bytes = (size_t)host.chunks * sizeof(float);
             if (rcp.bytes < rcp_bytes) rcp.reset(rcp_bytes);
-            diag_group_tsmax<<<count, DIAG_GROUP_TROWS / 16>>>(groups.as<DiagGroup>(), scales, rcp.as<float>());
+            diag_group_tsmax<<<count, DIAG_GROUP_TROWS / 16, 0, stream>>>(groups.as<DiagGroup>(), scales, rcp.as<float>());
             CUDA_CHECK(cudaGetLastError());
         }
     }
@@ -6494,17 +6858,23 @@ struct DiagScoreWorkspace {
     int grid_ctas = 0, slice_ctas = 0;
     int grouped_smem = 0, grouped_bins = 0, q_group_rows = 0, q_group_count = 0, q_extent_cap = 0;
     int longq_smem = 0, longq_shared_bins = 0, longq_slab_stride = 0;
+    int packed_group_ctas_per_sm = 0, packed_longq_ctas_per_sm = 0;
     uint32_t diag_cap = 0, shared_slab_bytes = 0;
-    bool wide = false;
+    bool wide = false, packed_bins = false;
 
     uint64_t plan(const cudaDeviceProp& prop, uint32_t qmaxL, uint32_t tmaxL,
-                  int batch_q, int tilecap, const Options& opt) {
+                  int batch_q, int tilecap, const Options& opt, uint32_t empirical_weight_bound) {
         diag_cap = diag_span_len(qmaxL, tmaxL, opt.diag_w);
-        wide = diag_wide_bins(diag_window_count(qmaxL, opt.diag_w, opt.diag_qstride, true),
-                             diag_window_count(tmaxL, opt.diag_w, opt.diag_tstride, true));
+        const uint32_t max_qwin = diag_window_count(qmaxL, opt.diag_w, opt.diag_qstride, true);
+        const uint32_t max_twin = diag_window_count(tmaxL, opt.diag_w, opt.diag_tstride, true);
+        wide = diag_wide_bins(max_qwin, max_twin);
+        const uint64_t q_hits = ((uint64_t)max_qwin + opt.diag_tstride - 1u) / opt.diag_tstride;
+        const uint64_t t_hits = ((uint64_t)max_twin + opt.diag_qstride - 1u) / opt.diag_qstride;
+        packed_bins = opt.diag_empirical && opt.diag_bits == 1 && !opt.diag_top3 && opt.diag_band == 0 && !wide &&
+                      (uint64_t)empirical_weight_bound * std::min(q_hits, t_hits) <= 65535u;
         grid_ctas = (int)std::min<uint64_t>((uint64_t)batch_q * tilecap, prop.multiProcessorCount * 4u);
-        uint32_t bin_bytes = wide ? sizeof(unsigned long long) : sizeof(int);
-        uint32_t pair_bytes = diag_cap * (1 + opt.diag_rev) * bin_bytes;
+        uint32_t pair_bin_bytes = wide ? sizeof(unsigned long long) : sizeof(int);
+        uint32_t pair_bytes = diag_cap * (1 + opt.diag_rev) * pair_bin_bytes;
         const int bstride = opt.diag_d * opt.diag_bits / 8 + 16;
         uint32_t shared_budget = ((prop.major >= 8 ? 40u : 32u) << 10) - 2 * DIAG_TARGET_ROWS * bstride;
         shared_slab_bytes = std::min(pair_bytes, shared_budget);
@@ -6513,7 +6883,11 @@ struct DiagScoreWorkspace {
             std::max(prop.sharedMemPerBlock, prop.sharedMemPerBlockOptin));
         const int bbytes = 2 * diag_group_brows(opt.diag_bits) * bstride;
         // Leave room for the static pair table, packed target positions and scales.
-        const int bin_limit = (shared_limit - bbytes - DIAG_GROUP_STATIC_BYTES) / sizeof(int32_t);
+        int bin_limit = (shared_limit - bbytes - DIAG_GROUP_STATIC_BYTES) / sizeof(int32_t);
+        const int half_smem = (int)((prop.sharedMemPerMultiprocessor / 2) & ~255ull) -
+                              (int)prop.reservedSharedMemPerBlock;
+        if (packed_bins && prop.major >= 8 && half_smem > bbytes + DIAG_GROUP_STATIC_BYTES + 4)
+            bin_limit = std::min(bin_limit, (half_smem - bbytes - DIAG_GROUP_STATIC_BYTES - 4) / 2);
         q_group_rows = diag_plan_qrows(opt);
         const int max_extent = DIAG_GROUP_MAX_LEN - opt.diag_w;
         const int qmax_extent = std::min({diag_span_offset(qmaxL, opt.diag_w), max_extent,
@@ -6526,16 +6900,18 @@ struct DiagScoreWorkspace {
         const int t_extent_cap = std::min(DIAG_GROUP_TROWS * opt.diag_tstride, DIAG_GROUP_DOMAINS * tmax_extent);
         grouped_bins = std::min(bin_limit, DIAG_GROUP_DOMAINS * q_extent_cap +
                                 q_group_count * (t_extent_cap + DIAG_GROUP_DOMAINS));
-        grouped_smem = bbytes + grouped_bins * sizeof(int32_t);
         const int longq_extent = diag_span_offset(std::min<uint32_t>(qmaxL, DIAG_LONGQ_MAX_LEN), opt.diag_w);
         const int longq_bins = DIAG_GROUP_DOMAINS * (longq_extent + 1) + t_extent_cap;
         longq_shared_bins = std::min(bin_limit, longq_bins);
-        longq_smem = bbytes + longq_shared_bins * sizeof(int32_t);
+        const int slab_bin_bytes = packed_bins ? sizeof(uint16_t) : sizeof(int32_t);
+        grouped_smem = bbytes + grouped_bins * slab_bin_bytes + (packed_bins ? 4 : 0);
+        longq_smem = bbytes + longq_shared_bins * slab_bin_bytes + (packed_bins ? 4 : 0);
         longq_slab_stride = longq_bins > longq_shared_bins ? longq_bins : 0;
+        if (packed_bins && (longq_slab_stride & 1)) longq_slab_stride++;
         // Only the first slice_ctas grid slots can run when the last slice is partial.
         const uint64_t longq_global_bytes = (qmaxL > DIAG_GROUP_MAX_LEN ||
-            diag_window_count(qmaxL, opt.diag_w, opt.diag_qstride, true) > (uint32_t)q_group_rows)
-            ? (uint64_t)std::max(batch_q, slice_ctas) * longq_slab_stride * sizeof(int) : 0;
+            max_qwin > (uint32_t)q_group_rows)
+            ? (uint64_t)std::max(batch_q, slice_ctas) * longq_slab_stride * slab_bin_bytes : 0;
         const uint64_t fallback_bytes = pair_bytes > shared_slab_bytes ? (uint64_t)grid_ctas * pair_bytes : 0;
         return std::max(longq_global_bytes, fallback_bytes);
     }
@@ -6608,15 +6984,15 @@ static void diag_dispatch_scoring(const Options& opt, Fn run) {
 }
 
 template<int D, int BITS, int Mode>
-static void diag_launch_fallback(const DiagScoreParams& p, const DiagScoreWorkspace& ws) {
+static void diag_launch_fallback(const DiagScoreParams& p, const DiagScoreWorkspace& ws, cudaStream_t stream) {
     size_t shbytes = 2 * DIAG_TARGET_ROWS * (D * BITS / 8 + 16) + ws.shared_slab_bytes;
     unsigned grid = std::min<uint64_t>(ws.grid_ctas, (uint64_t)p.batch_q * p.tile_n);
     auto launch = [&](auto wide) {
         constexpr bool is_wide = decltype(wide)::value;
         if constexpr (Mode == NativeDiag)
-            diag_stage1_kernel<D, BITS, is_wide><<<grid, DIAG_THREADS, shbytes>>>(p);
+            diag_stage1_kernel<D, BITS, is_wide><<<grid, DIAG_THREADS, shbytes, stream>>>(p);
         else
-            diag_v6_pair_kernel<D, BITS, is_wide, Mode><<<grid, DIAG_THREADS, shbytes>>>(p);
+            diag_v6_pair_kernel<D, BITS, is_wide, Mode><<<grid, DIAG_THREADS, shbytes, stream>>>(p);
         CUDA_CHECK(cudaGetLastError());
     };
     launch(std::false_type{});
@@ -6625,7 +7001,7 @@ static void diag_launch_fallback(const DiagScoreParams& p, const DiagScoreWorksp
 
 template<int D, int BITS, bool LongQuery, int Mode>
 static void diag_launch_grouped(const DiagScoreParams& p, const DiagDeviceGroups& qgroups,
-                                const DiagDeviceGroups& tgroups, DiagScoreWorkspace& ws) {
+                                const DiagDeviceGroups& tgroups, DiagScoreWorkspace& ws, cudaStream_t stream) {
     if (!qgroups.count || !tgroups.count) return;
     const int nq = qgroups.count;
     const int slices = std::min(tgroups.count, LongQuery ? (ws.slice_ctas + nq - 1) / nq
@@ -6646,27 +7022,38 @@ static void diag_launch_grouped(const DiagScoreParams& p, const DiagDeviceGroups
         p.query[0], qgroups.groups.as<DiagGroup>(), tgroups.groups.as<DiagGroup>(),
         p.tcodes, p.tscale, tgroups.rcp.as<float>(), p.confidence, {tgroups.count / slices, tgroups.count % slices},
         fewer_slices, tail_slice_qgroups,
-        p.ldc, p.qstride, p.tstride, p.band, p.top2_band, ws.longq_shared_bins, ws.longq_slab_stride,
-        p.tau, ws.slab.as<int>(), ws.forward.as<unsigned long long>(), false, p.scores, p.top3
+        p.ldc, p.forward_ldc, p.qstride, p.tstride, p.band, p.top2_band, ws.longq_shared_bins, ws.longq_slab_stride,
+        p.tau, ws.slab.p, ws.forward.as<unsigned long long>(), false, p.scores, p.top3
     };
     for (int orient = 0; orient < p.orientations; orient++) {
         gp.query = p.query[orient];
         gp.reverse = orient != 0;
-        if constexpr (Mode == NativeDiag)
-            diag_stage1_grouped_kernel<D, BITS, LongQuery><<<grid, DIAG_THREADS, smem>>>(gp);
-        else
-            diag_v6_group_kernel<D, BITS, LongQuery, Mode><<<grid, DIAG_THREADS, smem>>>(gp);
+        if constexpr (Mode == NativeDiag) {
+            diag_stage1_grouped_kernel<D, BITS, LongQuery><<<grid, DIAG_THREADS, smem, stream>>>(gp);
+        } else {
+            if constexpr (BITS == 1 && diag_uses_empirical<Mode>) {
+                const bool packed = ws.packed_bins && !p.top3 && !p.band;
+                const bool fast = !p.top3 && !p.band && p.orientations == 1 && !p.confidence.target;
+                if (packed && fast) diag_v6_group_packed_fast_kernel<D, BITS, LongQuery, Mode><<<grid, DIAG_THREADS, smem, stream>>>(gp);
+                else if (packed) diag_v6_group_packed_kernel<D, BITS, LongQuery, Mode><<<grid, DIAG_THREADS, smem, stream>>>(gp);
+                else if (fast) diag_v6_group_fast_kernel<D, BITS, LongQuery, Mode><<<grid, DIAG_THREADS, smem, stream>>>(gp);
+                else diag_v6_group_kernel<D, BITS, LongQuery, Mode><<<grid, DIAG_THREADS, smem, stream>>>(gp);
+            } else {
+                diag_v6_group_kernel<D, BITS, LongQuery, Mode><<<grid, DIAG_THREADS, smem, stream>>>(gp);
+            }
+        }
         CUDA_CHECK(cudaGetLastError());
     }
 }
 
-static double diag_score_tile(const DiagWindowMatrix& qfwd, const DiagWindowMatrix& qrev,
+static GpuEventTimer diag_score_tile(const DiagWindowMatrix& qfwd, const DiagWindowMatrix& qrev,
                               const DiagWindowMatrix& tindex, uint32_t target_meta_off,
-                              int tile_n, int batch_q, int ldc, const Options& opt,
+                              int tile_n, int batch_q, int ldc, int forward_ldc, const Options& opt,
                               const DiagDeviceGroups& qgroups, const DiagDeviceGroups& longq_groups,
                               const DiagDeviceGroups& tgroups, DiagScoreWorkspace& ws, float* scores,
-                              uint64_t& longq_grouped_pairs) {
-    auto t0 = std::chrono::steady_clock::now();
+                              uint64_t& longq_grouped_pairs, cudaStream_t stream) {
+    GpuEventTimer timer;
+    timer.start(stream);
     auto view = [](const DiagWindowMatrix& q) {
         return DiagQueryView{q.codes.as<int8_t>(), q.rows.as<DiagQueryRow>(), q.precise.as<DiagPreciseRow>(),
                              q.negative.as<int8_t>(), q.active.as<int>(), q.lut.as<uint16_t>(), q.confidence.as<uint32_t>()};
@@ -6676,7 +7063,7 @@ static double diag_score_tile(const DiagWindowMatrix& qfwd, const DiagWindowMatr
         qfwd.meta.as<DiagDomMeta>(), tindex.codes.as<int8_t>(), tindex.scales.as<float>(),
         tindex.rcp_tsmax.as<float>(), tindex.meta.as<DiagDomMeta>() + target_meta_off,
         {opt.conf_weight ? tindex.confidence.as<uint32_t>() : nullptr, diag_conf_words(opt.diag_w)},
-        tile_n, batch_q, ldc, opt.diag_w, opt.diag_qstride, opt.diag_tstride, opt.diag_top3 ? 0 : opt.diag_band,
+        tile_n, batch_q, ldc, forward_ldc, opt.diag_w, opt.diag_qstride, opt.diag_tstride, opt.diag_top3 ? 0 : opt.diag_band,
         opt.diag_top2_band, 1 + opt.diag_rev, (1ull << 32) / batch_q, ws.diag_cap, ws.shared_slab_bytes,
         ws.wide, opt.diag_tau, ws.slab.p, scores, nullptr, nullptr, opt.diag_top3
     };
@@ -6684,19 +7071,19 @@ static double diag_score_tile(const DiagWindowMatrix& qfwd, const DiagWindowMatr
         constexpr int d = decltype(config)::dim, bits = decltype(config)::bits;
         diag_dispatch_scoring<bits>(opt, [&](auto scoring) {
             constexpr int mode = decltype(scoring)::value;
-            if constexpr (mode == GaussianTernary) {
-                // This path needs both query planes and the precise Gaussian
-                // statistics. Score one pair per CTA to stay spill-free.
-                diag_launch_fallback<d, bits, mode>(p, ws);
+            if constexpr (diag_pair_only<bits,mode>) {
+                // These modes need more live Gaussian statistics or scaled MMA
+                // fragments than fit in the grouped kernel's register budget.
+                diag_launch_fallback<d, bits, mode>(p, ws, stream);
             } else {
-                diag_launch_grouped<d, bits, false, mode>(p, qgroups, tgroups, ws);
-                diag_launch_grouped<d, bits, true, mode>(p, longq_groups, tgroups, ws);
+                diag_launch_grouped<d, bits, false, mode>(p, qgroups, tgroups, ws, stream);
+                diag_launch_grouped<d, bits, true, mode>(p, longq_groups, tgroups, ws, stream);
                 if (qgroups.fallback_count) {
                     DiagScoreParams fp = p;
                     fp.batch_q = qgroups.fallback_count;
                     fp.batch_reciprocal = (1ull << 32) / fp.batch_q;
                     fp.fallback_qids = qgroups.fallback.as<int>();
-                    diag_launch_fallback<d, bits, mode>(fp, ws);
+                    diag_launch_fallback<d, bits, mode>(fp, ws, stream);
                 }
                 if (tgroups.fallback_count && (qgroups.count || longq_groups.count)) {
                     DiagScoreParams fp = p;
@@ -6704,15 +7091,15 @@ static double diag_score_tile(const DiagWindowMatrix& qfwd, const DiagWindowMatr
                     fp.fallback_tids = tgroups.fallback.as<int>();
                     // Only queries of length <= 4096 are scored by this launch.
                     fp.has_wide_pairs = false;
-                    diag_launch_fallback<d, bits, mode>(fp, ws);
+                    diag_launch_fallback<d, bits, mode>(fp, ws, stream);
                 }
             }
         });
     });
-    CUDA_CHECK(cudaDeviceSynchronize());
-    if (!opt.diag_ternary || opt.diag_empirical)
+    timer.stop(stream);
+    if ((!opt.diag_ternary || opt.diag_empirical) && !(opt.diag_top3 && opt.diag_bits == 8))
         longq_grouped_pairs += (uint64_t)longq_groups.count * (tile_n - tgroups.fallback_count);
-    return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    return timer;
 }
 
 struct Stage2Context {
@@ -8068,17 +8455,24 @@ struct SearchEngine {
     DevBuf d_tier0{&mem},d_tpack{&mem},d_tlen{&mem},d_aapair{&mem},d_frontier{&mem},
            d_qpack{&mem},d_qprof{&mem},d_qca{&mem},d_qnorm{&mem},d_qlr{&mem},d_tca{&mem};
     GpuPackStaging packst;
+    PinnedCopyQueue pinned_uploads;
     DiagRuntimeState diagrt;
-    DiagWindowMatrix diag_target_index,tile_index;
+    DiagWindowMatrix diag_target_index,tile_index,tile_index_alt;
     std::vector<DiagDeviceGroups> resident_target_groups;
     std::vector<DiagHostGroups> streaming_target_groups;
-    DiagDeviceGroups tile_groups,query_groups,longq_groups;
+    DiagDeviceGroups tile_groups,tile_groups_alt,query_groups,longq_groups;
+    bool diag_stream_overlap=false;
     std::vector<uint32_t> hlens;
     double db_load_s=0.0,target_max_scale_norm=0.0;
     bool target_bound_valid=false;
+    cudaStream_t diag_score_stream=nullptr,diag_build_stream=nullptr,diag_select_stream=nullptr;
+    cudaEvent_t tile_prepared[2]{},tile_scored[2]{},tile_score_done[2]{};
+    cudaEvent_t default_ready=nullptr;  // default-stream inputs -> nonblocking diag streams
     Stage1Selector selector;
     bool selector_ready=false;
-    DevBuf norm_moments{&mem},norm_self{&mem};
+    DevBuf norm_moments{&mem},norm_self{&mem},znorm_cache{&mem};
+    bool znorm_cache_planned=false;
+    int znorm_cache_ldc=0;
     Stage2Workspace stage2ws;
     Rescore3DWorkspace r3ws;
     CaStream cast;
@@ -8109,7 +8503,18 @@ struct SearchEngine {
     SearchEngine()=default;
     SearchEngine(const SearchEngine&)=delete;
     SearchEngine& operator=(const SearchEngine&)=delete;
-    ~SearchEngine(){if(blas)cublasDestroy(blas);}
+    ~SearchEngine(){
+        if(diag_score_stream){(void)cudaStreamSynchronize(diag_score_stream);(void)cudaStreamDestroy(diag_score_stream);}
+        if(diag_build_stream){(void)cudaStreamSynchronize(diag_build_stream);(void)cudaStreamDestroy(diag_build_stream);}
+        if(diag_select_stream){(void)cudaStreamSynchronize(diag_select_stream);(void)cudaStreamDestroy(diag_select_stream);}
+        for(int z=0;z<2;z++){
+            if(tile_prepared[z])(void)cudaEventDestroy(tile_prepared[z]);
+            if(tile_scored[z])(void)cudaEventDestroy(tile_scored[z]);
+            if(tile_score_done[z])(void)cudaEventDestroy(tile_score_done[z]);
+        }
+        if(default_ready)(void)cudaEventDestroy(default_ready);
+        if(blas)cublasDestroy(blas);
+    }
 
     static void grow(DevBuf& b,uint64_t need){if(b.bytes<need)b.reset((size_t)need);}
     const MmapDB& qdb() const {return *qdbp;}
@@ -8241,7 +8646,27 @@ struct SearchEngine {
         CUDA_CHECK(cudaSetDevice(opt.gpu));CUDA_CHECK(cudaGetDeviceProperties(&prop,opt.gpu));
         if(diag_mode&&(prop.major<7||(prop.major==7&&prop.minor<5)))throw std::runtime_error("--stage1-mode diag requires compute capability 7.5 or newer");
         if(cublasCreate(&blas)!=CUBLAS_STATUS_SUCCESS)throw std::runtime_error("cublasCreate failed");
+        CUDA_CHECK(cudaStreamCreateWithFlags(&diag_score_stream,cudaStreamNonBlocking));
+        CUDA_CHECK(cudaStreamCreateWithFlags(&diag_build_stream,cudaStreamNonBlocking));
+        CUDA_CHECK(cudaStreamCreateWithFlags(&diag_select_stream,cudaStreamNonBlocking));
+        for(int z=0;z<2;z++){
+            CUDA_CHECK(cudaEventCreateWithFlags(&tile_prepared[z],cudaEventDisableTiming));
+            CUDA_CHECK(cudaEventCreateWithFlags(&tile_scored[z],cudaEventDisableTiming));
+            CUDA_CHECK(cudaEventCreateWithFlags(&tile_score_done[z],cudaEventDisableTiming));
+        }
+        CUDA_CHECK(cudaEventCreateWithFlags(&default_ready,cudaEventDisableTiming));
         CUDA_CHECK(cudaMemGetInfo(&free_b,&total_b));
+    }
+
+    // The diag streams are cudaStreamNonBlocking, so default-stream work (query matrices built
+    // with cuBLAS and default-stream kernels, group/self/metadata uploads) is not ordered before
+    // them. Record the default stream's tail and make every diag stream wait on it before
+    // they consume those inputs.
+    void join_default_stream_into_diag_streams(){
+        CUDA_CHECK(cudaEventRecord(default_ready,0));
+        CUDA_CHECK(cudaStreamWaitEvent(diag_score_stream,default_ready,0));
+        CUDA_CHECK(cudaStreamWaitEvent(diag_build_stream,default_ready,0));
+        CUDA_CHECK(cudaStreamWaitEvent(diag_select_stream,default_ready,0));
     }
 
     int tile_domain_cap(int b) const {
@@ -8250,17 +8675,34 @@ struct SearchEngine {
                                       std::min<uint32_t>(32768u,std::max(1u,tdb.hdr->n_doms)));
     }
 
-    // Batch size before the diag planner adjusts it.
+    // Largest batch whose selector arithmetic fits signed 32-bit offsets. The selector keeps
+    // b x tilecap tile keys (bounded by tile_domain_cap) and b x selector_k retained keys, where
+    // selector_k = Ksel (+1 extra key for single-pass znorm) and Ksel = n_alignable for uncapped
+    // --stage1-thresh. Keeping b x selector_k <= INT_MAX/2 keeps every CUB item count, segment
+    // offset (i x K, i <= b) and launch index (items + 255) below INT_MAX, e.g. b <= 536 for
+    // 2M alignable targets. Requires compute_ksel().
+    int selector_batch_cap() const {
+        const uint64_t k=(uint64_t)std::max(1,Ksel+(znorm_extra_key()?1:0));
+        return (int)std::max<uint64_t>(1,std::min<uint64_t>((uint64_t)INT_MAX,max_tile_product/k));
+    }
+    // Batch size before the diag planner adjusts it. Requires compute_ksel().
     int initial_batch_cap() const {
         int b=std::min(opt.batch_q,std::max(1,Q_cnt));
         if(opt.dense)b=std::min(b,64);
         if(opt.dense&&!dense_stage1_free)b=1;
         if(opt.diag_znorm)b=std::min(b,65535);
+        const int sel_cap=selector_batch_cap();
+        if(b>sel_cap){
+            if(opt.batch_q_set)
+                std::cerr<<"WARNING: --batch-q "<<b<<" reduced to "<<sel_cap
+                         <<" so batch x Stage-1 keys ("<<Ksel<<") fits 32-bit selector offsets\n";
+            b=sel_cap;
+        }
         return b;
     }
     int diag_default_batch_cap() const {
         const int batch_by_jobs=Ksel>0?std::max(1,30000000/Ksel):INT_MAX;
-        return std::min({512,std::max(1,Q_cnt),batch_by_jobs});
+        return std::min({512,std::max(1,Q_cnt),batch_by_jobs,selector_batch_cap()});
     }
 
     void compute_ksel(){
@@ -8294,6 +8736,18 @@ struct SearchEngine {
         return best;
     }
 
+    uint64_t znorm_cache_bytes(int b) const {
+        if(!diag_mode||!opt.diag_znorm)return 0;
+        const uint64_t ldc=((uint64_t)tdb.hdr->n_doms+7u)&~7ull;
+        return (uint64_t)b*ldc*sizeof(float);
+    }
+    bool znorm_extra_key() const {
+        return diag_mode&&opt.diag_znorm&&Ksel>0&&Ksel<(int)tdb.hdr->n_alignable;
+    }
+    bool znorm_cache_active() const {
+        return znorm_cache_planned&&znorm_cache.p&&znorm_cache_ldc>0;
+    }
+
     // Fixed VRAM for batch size b. Also sets the query-side plan:
     // max_tile_domains, max_qres, max_qwindows and the diag workspace.
     uint64_t fixed_bytes(int b){
@@ -8301,8 +8755,9 @@ struct SearchEngine {
         max_qres=(!opt.stage1_only||diag_mode)?max_batch_residues(b):0;
         const uint64_t query_dev_bytes=max_qres*(sizeof(PackedResidue)+(opt.stage1_only?0:sizeof(QProf))+
                                                  (opt.rescore3d?6u*sizeof(float):0u));
-        size_t cubbytes=dense_stage1_free?0:Stage1Selector::query_cub_bytes(b,max_tile_domains);
-        uint64_t selector_bytes=dense_stage1_free?0:Stage1Selector::estimate_bytes(b,Ksel,max_tile_domains,diag_mode?0:D0,cubbytes);
+        const int selector_k=Ksel+(znorm_extra_key()?1:0);
+        size_t cubbytes=dense_stage1_free?0:Stage1Selector::query_cub_bytes(b,max_tile_domains,selector_k);
+        uint64_t selector_bytes=dense_stage1_free?0:Stage1Selector::estimate_bytes(b,selector_k,max_tile_domains,diag_mode?0:D0,cubbytes);
         uint64_t jobs=opt.stage1_only?0:(uint64_t)b*(opt.dense?max_tile_domains:Ksel)*(2u*(sizeof(GpuJob)+sizeof(SWResult))+sizeof(int));
         uint64_t base=frontier_bytes+(uint64_t)tdb.hdr->n_doms*sizeof(uint32_t)+aa_pair.size()*sizeof(float)+
                       query_dev_bytes+raw_slice_dev_bytes+selector_bytes+jobs+tm_scratch_bytes;
@@ -8320,16 +8775,19 @@ struct SearchEngine {
             if(opt.diag_ternary)query_matrices+=max_qwindows*(opt.diag_d/8+sizeof(int));
             query_matrices+=max_qwindows*(opt.diag_empirical?(opt.diag_d+1)*sizeof(uint16_t):
                                            sizeof(DiagPreciseRow));
-            uint64_t reverse_build=opt.diag_rev?max_qres*sizeof(PackedResidue):0;
             uint64_t stats_bytes=(2*std::min<uint64_t>(max_qwindows,DIAG_STATS_ROWS)+opt.diag_d+1)*
                                  opt.diag_d*sizeof(double);
             if(opt.diag_empirical)stats_bytes=max_qwindows*(opt.diag_d+1)*sizeof(uint32_t)+
                                                 diag_empirical_windows*(opt.diag_d/8);
-            diag_ws_bytes=diag_ws.plan(prop,qmaxL,tmaxL,b,max_tile_domains,opt);
+            diag_ws_bytes=diag_ws.plan(prop,qmaxL,tmaxL,b,max_tile_domains,opt,
+                                     diag_empirical_weight_bound(diag_empirical_windows,opt.diag_tau));
             uint64_t group_bytes=(uint64_t)b*(2*sizeof(DiagGroup)+sizeof(int));
             uint64_t forward_bytes=opt.diag_rev?(uint64_t)b*((max_tile_domains+7)&~7)*sizeof(unsigned long long):0;
-            if(opt.diag_znorm)base+=(uint64_t)b*(sizeof(DiagRowMoments)+sizeof(int));
-            base+=query_matrices*(1+opt.diag_rev)+reverse_build+diag_ws_bytes+stats_bytes+
+            if(opt.diag_znorm){
+                znorm_cache_planned=znorm_cache_bytes(b)<=free_b/4u;
+                base+=(uint64_t)b*(sizeof(DiagRowMoments)+sizeof(int))+znorm_cache_bytes(b)*znorm_cache_planned;
+            }else znorm_cache_planned=false;
+            base+=query_matrices*(1+opt.diag_rev)+diag_ws_bytes+stats_bytes+
                   group_bytes+forward_bytes+1100u*diag_sign_words(opt.diag_d)*sizeof(uint32_t);
         }
         return base;
@@ -8338,9 +8796,9 @@ struct SearchEngine {
     // VRAM planner: batch size, Stage-1 tiles, target residency and gather
     // chunk size. Uses the query set (search) or synthetic queries (serve).
     void plan(){
+        compute_ksel();
         batch_cap=initial_batch_cap();
         max_tile_domains=tile_domain_cap(batch_cap);
-        compute_ksel();
         tier0_bytes=(uint64_t)tdb.hdr->n_doms*(uint64_t)D0*sizeof(uint16_t);
         if(diag_mode&&(!load_diag_index||opt.diag_empirical)){
             diag_null_ids=diag_select_null_domains(tdb,opt);
@@ -8441,18 +8899,26 @@ struct SearchEngine {
                     throw std::runtime_error(m.str());
                 }
                 batch_cap=requested_batch;
+                diag_stream_overlap=true;
                 for(;;){
                     available=available_bytes();
-                    const uint64_t group_bytes=max_tile_domains*
+                    const uint64_t group_bytes=2u*max_tile_domains*
                         (group_domain_bytes+(opt.diag_bits==1?0:DIAG_GROUP_TROWS/16*sizeof(float)));
                     available=group_bytes<=available?available-group_bytes:0;
-                    if(max_qwindows<=UINT32_MAX && min_gather_bytes+tile_capacity.index_bytes(opt)<=available)break;
+                    if(max_qwindows<=UINT32_MAX && min_gather_bytes+2u*tile_capacity.index_bytes(opt)<=available)break;
                     if(batch_cap==1)throw std::runtime_error("insufficient VRAM for diag query, selector and target tile");
                     batch_cap=std::max(1,batch_cap/2);
                 }
                 uint64_t res_limit=preferred_block_bytes/target_bytes_per_res;
-                diag_stage1_tiles=diag_plan_target_tiles(tdb,opt,max_tile_domains,res_limit,available,
-                                                         need_target_pack?target_bytes_per_res:0,true,tile_capacity);
+                uint64_t second_index_reserve=tile_capacity.index_bytes(opt);
+                for(int iter=0;iter<6;iter++){
+                    const uint64_t pass_budget=second_index_reserve<=available?available-second_index_reserve:0;
+                    diag_stage1_tiles=diag_plan_target_tiles(tdb,opt,max_tile_domains,res_limit,pass_budget,
+                                                             need_target_pack?target_bytes_per_res:0,true,tile_capacity);
+                    const uint64_t needed=tile_capacity.index_bytes(opt);
+                    if(needed==second_index_reserve)break;
+                    second_index_reserve=needed;
+                }
                 chunk_cap_res=std::max<uint64_t>(1,tile_capacity.residues);
                 block_budget=tile_capacity.residues*target_bytes_per_res;
             }
@@ -8505,12 +8971,40 @@ struct SearchEngine {
         target_group_key={diag_ws.q_extent_cap,diag_ws.q_group_count,diag_ws.grouped_bins};
     }
 
+    void gather_resident_null_codes() {
+        const int row_bytes = opt.diag_d / 8;
+        std::vector<uint64_t> offsets(diag_null_ids.size());
+        uint64_t total = 0;
+        for (size_t i = 0; i < diag_null_ids.size(); i++) {
+            offsets[i] = total;
+            total += (uint64_t)mapped_index.targets()[diag_null_ids[i]].nwin * row_bytes;
+        }
+        if (total != diag_empirical_windows * (uint64_t)row_bytes)
+            throw std::runtime_error("invalid DIAGIDX1 resident null window count");
+        DevBuf d_ids(&mem), d_offsets(&mem);
+        d_ids.reset(diag_null_ids.size() * sizeof(uint32_t));
+        d_offsets.reset(offsets.size() * sizeof(uint64_t));
+        if (!diag_null_ids.empty()) {
+            memcpy_h2d(d_ids.p, diag_null_ids.data(), d_ids.bytes, &mem);
+            memcpy_h2d(d_offsets.p, offsets.data(), d_offsets.bytes, &mem);
+            diag_gather_null_codes<<<(unsigned)diag_null_ids.size(), 128>>>(
+                diag_target_index.codes.as<int8_t>(), diag_target_index.meta.as<DiagDomMeta>(),
+                d_ids.as<uint32_t>(), d_offsets.as<uint64_t>(), row_bytes, diagrt.null_codes.as<int8_t>());
+            CUDA_CHECK(cudaGetLastError());
+            CUDA_CHECK(cudaDeviceSynchronize());
+        }
+        diagrt.nullmom.ntargets = diag_null_ids.size();
+        diagrt.nullmom.nwindows = diag_empirical_windows;
+    }
+
     // Allocates and uploads all target-side state (index, signs, null
     // moments, target lengths, pack/CA buffers, Stage-2 workspaces).
     void setup_target(){
         d_tier0.reset((size_t)std::max<uint64_t>(tier0_alloc_bytes,1));
         if(need_pack_staging)packst.init(&mem,slice_cap_res,D,tdb.conf_u8,&tdb);
         const int conf_words=diag_mode&&opt.conf_weight?diag_conf_storage_words(opt.diag_w):0;
+        const bool gather_loaded_null=load_diag_index&&opt.diag_empirical&&diag_index_resident&&
+                                      !mapped_index.conf.conf_words;
         if(diag_mode){
             diagrt.target_windows=full_target.windows;
             auto signs=diag_make_sign_bits(opt.diag_seed,opt.diag_d);
@@ -8533,7 +9027,8 @@ struct SearchEngine {
             if(load_diag_index){
                 if(opt.diag_empirical){
                     diagrt.nullmom.ntargets=diag_null_ids.size();
-                    diagrt.nullmom.nwindows=mapped_index.upload_null_codes(diag_null_ids,diagrt.null_codes,mem);
+                    if(gather_loaded_null)diagrt.nullmom.nwindows=diag_empirical_windows;
+                    else diagrt.nullmom.nwindows=mapped_index.upload_null_codes(diag_null_ids,diagrt.null_codes,mem);
                 }else{
                     diagrt.nullmom=mapped_index.moments();
                 }
@@ -8561,6 +9056,7 @@ struct SearchEngine {
                 diagrt.index_resident=true;
                 if(load_diag_index){
                     mapped_index.upload(full_target,diag_target_index,mem);
+                    if(gather_loaded_null)gather_resident_null_codes();
                 }else if(!resident){
                     // The startup projection writes directly into the final index.
                     // Reuse one bounded pack buffer, then release it before Stage 2.
@@ -8585,6 +9081,13 @@ struct SearchEngine {
                 diag_alloc_matrix(tile_index,tile_capacity.domains,tile_capacity.windows,tile_capacity.chunks,
                                   opt.diag_d,opt.diag_bits,mem,conf_words);
                 diagrt.index_bytes=tile_index.bytes;
+                size_t free_now=0,total_now=0;
+                CUDA_CHECK(cudaMemGetInfo(&free_now,&total_now));
+                diag_stream_overlap=free_now>=tile_capacity.index_bytes(opt)+(384ull<<20);
+                if(diag_stream_overlap){
+                    diag_alloc_matrix(tile_index_alt,tile_capacity.domains,tile_capacity.windows,tile_capacity.chunks,
+                                      opt.diag_d,opt.diag_bits,mem,conf_words);
+                }
             }
         }
         if(need_target_pack)d_tpack.reset((size_t)std::max<uint64_t>(resident?packed_bytes:chunk_cap_res*sizeof(PackedResidue),1));
@@ -8673,9 +9176,9 @@ struct SearchEngine {
     // Stage-1 selector, diag scoring workspace and z-norm buffers.
     void setup_query_workspace(){
         if(Q_cnt>0&&!dense_stage1_free&&
-           (!selector_ready||selector.B<batch_cap||selector.K!=Ksel||selector.tilecap!=max_tile_domains)){
+           (!selector_ready||selector.B<batch_cap||selector.K!=Ksel+(znorm_extra_key()?1:0)||selector.tilecap!=max_tile_domains)){
             selector_ready=false;
-            selector.init(&mem,batch_cap,Ksel,max_tile_domains,diag_mode?0:D0);
+            selector.init(&mem,batch_cap,Ksel,max_tile_domains,diag_mode?0:D0,znorm_extra_key());
             selector_ready=true;
         }
         if(diag_mode&&Q_cnt>0){
@@ -8685,20 +9188,50 @@ struct SearchEngine {
                 diag_ws.forward.tr=&mem;
                 grow(diag_ws.forward,(uint64_t)batch_cap*selector.ldc*sizeof(unsigned long long));
             }
+            diag_ws.packed_group_ctas_per_sm=diag_ws.packed_longq_ctas_per_sm=0;
             diag_dispatch(opt,[&](auto config){
                 constexpr int d=decltype(config)::dim,bits=decltype(config)::bits;
                 diag_dispatch_scoring<bits>(opt,[&](auto scoring){
                     constexpr int mode=decltype(scoring)::value;
+                    auto configure = [](auto kernel, int bytes) {
+                        CUDA_CHECK(cudaFuncSetAttribute(kernel,cudaFuncAttributePreferredSharedMemoryCarveout,
+                                                        cudaSharedmemCarveoutMaxShared));
+                        CUDA_CHECK(cudaFuncSetAttribute(kernel,cudaFuncAttributeMaxDynamicSharedMemorySize,bytes));
+                    };
                     if constexpr(mode==NativeDiag){
-                        CUDA_CHECK(cudaFuncSetAttribute((diag_stage1_grouped_kernel<d,bits,false>),
-                                                        cudaFuncAttributeMaxDynamicSharedMemorySize,diag_ws.grouped_smem));
-                        CUDA_CHECK(cudaFuncSetAttribute((diag_stage1_grouped_kernel<d,bits,true>),
-                                                        cudaFuncAttributeMaxDynamicSharedMemorySize,diag_ws.longq_smem));
-                    }else if constexpr(mode!=GaussianTernary){
-                        CUDA_CHECK(cudaFuncSetAttribute((diag_v6_group_kernel<d,bits,false,mode>),
-                                                        cudaFuncAttributeMaxDynamicSharedMemorySize,diag_ws.grouped_smem));
-                        CUDA_CHECK(cudaFuncSetAttribute((diag_v6_group_kernel<d,bits,true,mode>),
-                                                        cudaFuncAttributeMaxDynamicSharedMemorySize,diag_ws.longq_smem));
+                        configure(diag_stage1_grouped_kernel<d,bits,false>,diag_ws.grouped_smem);
+                        configure(diag_stage1_grouped_kernel<d,bits,true>,diag_ws.longq_smem);
+                    }else if constexpr(!diag_pair_only<bits,mode>){
+                        if constexpr(bits==1&&diag_uses_empirical<mode>){
+                            if(diag_ws.packed_bins){
+                                auto set_packed=[&](auto grouped, auto longq){
+                                    configure(grouped,diag_ws.grouped_smem);
+                                    configure(longq,diag_ws.longq_smem);
+                                    CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+                                        &diag_ws.packed_group_ctas_per_sm,grouped,DIAG_THREADS,diag_ws.grouped_smem));
+                                    CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+                                        &diag_ws.packed_longq_ctas_per_sm,longq,DIAG_THREADS,diag_ws.longq_smem));
+                                };
+                                if(!opt.diag_rev&&!opt.conf_weight){
+                                    set_packed(diag_v6_group_packed_fast_kernel<d,bits,false,mode>,
+                                               diag_v6_group_packed_fast_kernel<d,bits,true,mode>);
+                                }else{
+                                    set_packed(diag_v6_group_packed_kernel<d,bits,false,mode>,
+                                               diag_v6_group_packed_kernel<d,bits,true,mode>);
+                                    if(!opt.diag_rev){
+                                        configure(diag_v6_group_packed_fast_kernel<d,bits,false,mode>,diag_ws.grouped_smem);
+                                        configure(diag_v6_group_packed_fast_kernel<d,bits,true,mode>,diag_ws.longq_smem);
+                                    }
+                                }
+                                return;
+                            }
+                            if(!opt.diag_rev&&!opt.conf_weight&&!opt.diag_top3&&opt.diag_band==0){
+                                configure(diag_v6_group_fast_kernel<d,bits,false,mode>,diag_ws.grouped_smem);
+                                configure(diag_v6_group_fast_kernel<d,bits,true,mode>,diag_ws.longq_smem);
+                            }
+                        }
+                        configure(diag_v6_group_kernel<d,bits,false,mode>,diag_ws.grouped_smem);
+                        configure(diag_v6_group_kernel<d,bits,true,mode>,diag_ws.longq_smem);
                     }
                 });
             });
@@ -8706,6 +9239,17 @@ struct SearchEngine {
         if(opt.diag_znorm&&Q_cnt>0){
             grow(norm_moments,(uint64_t)batch_cap*sizeof(DiagRowMoments));
             grow(norm_self,(uint64_t)batch_cap*sizeof(int));
+            znorm_cache_ldc=(int)(((uint64_t)tdb.hdr->n_doms+7u)&~7ull);
+            if(znorm_cache_planned){
+                const uint64_t need=znorm_cache_bytes(batch_cap);
+                if(znorm_cache.bytes<need){
+                    size_t free_now=0,total_now=0;
+                    CUDA_CHECK(cudaMemGetInfo(&free_now,&total_now));
+                    if(free_now<need+(128ull<<20))znorm_cache_planned=false;
+                    else grow(znorm_cache,need);
+                }
+            }
+            if(!znorm_cache_planned)znorm_cache.reset(0);
         }
         dump_diag_scores=diag_mode&&!opt.diag_dump_scores.empty();
         diag_dump_host.clear();
@@ -8934,8 +9478,8 @@ struct SearchEngine {
                 if(diag_mode){
                     std::vector<DiagDomMeta> qmeta;
                     diag_make_query_metas(qoff,qlens,opt.diag_w,opt.diag_qstride,qmeta,qdiag_rows);
-                    diag_prepare_query_matrix(d_qpack.as<PackedResidue>(),qph,false,qoff,qlens,qmeta,qdiag_rows,blas,diagrt,opt,mem,qdiag_fwd);
-                    if(opt.diag_rev)diag_prepare_query_matrix(d_qpack.as<PackedResidue>(),qph,true,qoff,qlens,qmeta,qdiag_rows,blas,diagrt,opt,mem,qdiag_rev);
+                    diag_prepare_query_matrix(d_qpack.as<PackedResidue>(),false,qoff,qlens,qmeta,qdiag_rows,blas,diagrt,opt,mem,qdiag_fwd);
+                    if(opt.diag_rev)diag_prepare_query_matrix(d_qpack.as<PackedResidue>(),true,qoff,qlens,qmeta,qdiag_rows,blas,diagrt,opt,mem,qdiag_rev);
                     auto gt0=std::chrono::steady_clock::now();
                     auto groups=diag_pack_groups(b,diag_ws.q_group_rows,diag_ws.q_group_count,opt.diag_w,
                                                 [&](int i){return qmeta[i];},[](int,int){return true;});
@@ -8965,62 +9509,178 @@ struct SearchEngine {
                     memcpy_h2d(selector.qemb.p,qe.data(),qe.size()*sizeof(uint16_t),&mem);
                 }
                 memcpy_h2d(selector.self.p,self_tids.data()+qb,(size_t)b*sizeof(int),&mem);
-                selector.reset_batch(b);
+                selector.reset_batch(b,diag_mode?diag_select_stream:nullptr);
                 if(diag_mode){
-                    auto score_tile=[&](size_t i){
+                    join_default_stream_into_diag_streams();
+                    std::vector<GpuEventTimer> score_timers,select_timers;
+                    auto index_slot=[&](int slot)->DiagWindowMatrix&{
+                        return slot?tile_index_alt:tile_index;
+                    };
+                    auto group_slot=[&](int slot)->DiagDeviceGroups&{
+                        return slot?tile_groups_alt:tile_groups;
+                    };
+                    auto prepare_tile=[&](size_t i,int slot){
+                        if(diag_index_resident)return;
                         const auto& tile=diag_stage1_tiles[i];
-                        uint32_t dom0=tile.dom0;
-                        int tn=tile.domains;
-                        if(!diag_index_resident){
-                            auto bt0=std::chrono::steady_clock::now();
-                            if(load_diag_index)mapped_index.upload(tile,tile_index,mem);
-                            else{
-                                if(tile.residues)
-                                    upload_pack_range(tdb,tile.res_begin,tile.residues,packst,d_tpack.as<PackedResidue>(),&mem,opt.low_host_ram);
-                                diag_build_target_tile(tdb,tile,d_tpack.as<PackedResidue>(),0,0,0,diagrt.signs.as<uint32_t>(),
-                                                       opt,mem,tile_index);
-                            }
-                            tile_groups.upload(streaming_target_groups[i],tile_index.scales.as<float>(),mem);
-                            CUDA_CHECK(cudaDeviceSynchronize());
-                            diagrt.index_bytes=tile_index.bytes+tile_groups.groups.bytes+
-                                               tile_groups.fallback.bytes+tile_groups.rcp.bytes;
-                            diagrt.build_s+=std::chrono::duration<double>(std::chrono::steady_clock::now()-bt0).count();
+                        auto& tindex=index_slot(slot);
+                        auto& tgroups=group_slot(slot);
+                        auto bt0=std::chrono::steady_clock::now();
+                        if(load_diag_index)mapped_index.upload(tile,tindex,mem,diag_build_stream,&pinned_uploads);
+                        else{
+                            CUDA_CHECK(cudaStreamSynchronize(diag_build_stream));
+                            if(tile.residues)
+                                upload_pack_range(tdb,tile.res_begin,tile.residues,packst,d_tpack.as<PackedResidue>(),&mem,opt.low_host_ram);
+                            diag_build_target_tile(tdb,tile,d_tpack.as<PackedResidue>(),0,0,0,diagrt.signs.as<uint32_t>(),
+                                                   opt,mem,tindex,diag_build_stream,false);
                         }
-                        diagrt.kernel_s+=diag_score_tile(qdiag_fwd,qdiag_rev,diag_index_resident?diag_target_index:tile_index,
-                                                        diag_index_resident?dom0:0,tn,b,selector.ldc,opt,query_groups,longq_groups,
-                                                        diag_index_resident?resident_target_groups[i]:tile_groups,diag_ws,
-                                                        selector.scores.as<float>(),diagrt.longq_grouped_pairs);
-                        if(load_diag_index&&diag_first_tile_s==0.0)
-                            diag_first_tile_s=std::chrono::duration<double>(std::chrono::steady_clock::now()-index_open_start).count();
+                        tgroups.upload(streaming_target_groups[i],tindex.scales.as<float>(),mem,diag_build_stream);
+                        CUDA_CHECK(cudaEventRecord(tile_prepared[slot],diag_build_stream));
+                        diagrt.index_bytes=tindex.bytes+tgroups.groups.bytes+tgroups.fallback.bytes+tgroups.rcp.bytes;
+                        diagrt.build_s+=std::chrono::duration<double>(std::chrono::steady_clock::now()-bt0).count();
+                    };
+                    auto launch_score_tile=[&](size_t i,float* out,int score_ldc,int slot){
+                        const auto& tile=diag_stage1_tiles[i];
+                        const uint32_t dom0=tile.dom0;
+                        const int tn=tile.domains;
+                        if(!diag_index_resident)CUDA_CHECK(cudaStreamWaitEvent(diag_score_stream,tile_prepared[slot],0));
+                        const auto& tindex=diag_index_resident?diag_target_index:index_slot(slot);
+                        const auto& tgroups=diag_index_resident?resident_target_groups[i]:group_slot(slot);
+                        score_timers.push_back(diag_score_tile(qdiag_fwd,qdiag_rev,tindex,
+                                                              diag_index_resident?dom0:0,tn,b,score_ldc,selector.ldc,opt,
+                                                              query_groups,longq_groups,tgroups,diag_ws,
+                                                              out,diagrt.longq_grouped_pairs,diag_score_stream));
+                    };
+                    auto finish_tile_timers=[&]{
+                        CUDA_CHECK(cudaStreamSynchronize(diag_score_stream));
+                        CUDA_CHECK(cudaStreamSynchronize(diag_select_stream));
+                        CUDA_CHECK(cudaStreamSynchronize(diag_build_stream));
+                        bool first=true;
+                        for(auto& timer:score_timers){
+                            diagrt.kernel_s+=timer.finish();
+                            if(first&&load_diag_index&&diag_first_tile_s==0.0)
+                                diag_first_tile_s=std::chrono::duration<double>(std::chrono::steady_clock::now()-index_open_start).count();
+                            first=false;
+                        }
+                        for(auto& timer:select_timers)select_s+=timer.finish();
+                        score_timers.clear();select_timers.clear();
+                    };
+                    const bool use_znorm_cache=opt.diag_znorm&&znorm_cache_active();
+                    const bool znorm_singlepass=opt.diag_znorm&&!use_znorm_cache&&diag_dump_host.empty()&&Ksel>0;
+                    auto run_scoring_pass=[&](auto downstream){
+                        join_default_stream_into_diag_streams();
+                        const bool pipelined=!diag_index_resident&&diag_stream_overlap;
+                        const bool alternate_slots=diag_index_resident||diag_stream_overlap;
+                        if(pipelined)prepare_tile(0,0);
+                        for(size_t i=0;i<diag_stage1_tiles.size();i++){
+                            const int slot=alternate_slots?(int)(i&1u):0;
+                            const int reuse_gap=alternate_slots?2:1;
+                            if(!diag_index_resident&&!pipelined){
+                                CUDA_CHECK(cudaStreamSynchronize(diag_score_stream));
+                                CUDA_CHECK(cudaStreamSynchronize(diag_select_stream));
+                                prepare_tile(i,0);
+                            }
+                            if(i>=(size_t)reuse_gap)CUDA_CHECK(cudaStreamWaitEvent(diag_score_stream,tile_scored[slot],0));
+                            const auto& tile=diag_stage1_tiles[i];
+                            float* scores=use_znorm_cache?znorm_cache.as<float>()+tile.dom0:selector.score_slot(slot);
+                            const int ldc=use_znorm_cache?znorm_cache_ldc:selector.ldc;
+                            launch_score_tile(i,scores,ldc,slot);
+                            CUDA_CHECK(cudaEventRecord(tile_score_done[slot],diag_score_stream));
+                            CUDA_CHECK(cudaStreamWaitEvent(diag_select_stream,tile_score_done[slot],0));
+                            downstream(tile,scores,ldc);
+                            CUDA_CHECK(cudaEventRecord(tile_scored[slot],diag_select_stream));
+                            if(pipelined&&i+1<diag_stage1_tiles.size()){
+                                const int next_slot=(int)((i+1)&1u);
+                                if(i)CUDA_CHECK(cudaEventSynchronize(tile_scored[next_slot]));
+                                prepare_tile(i+1,next_slot);
+                            }
+                        }
+                    };
+                    bool znorm_selection_done=false;
+                    const bool threshold_compact=opt.stage1_thresh_set&&opt.stage1_min_k==0&&opt.stage1_max_k==0&&Ksel>0;
+                    auto enqueue_select=[&](const DiagTargetTile& tile,float* scores,int ldc){
+                        select_timers.push_back(selector.select_tile(d_tlen.as<uint32_t>(),tile.domains,b,tile.dom0,
+                                                                     scores,ldc,diag_select_stream));
+                    };
+                    auto enqueue_selection=[&](const DiagTargetTile& tile,float* scores,int ldc){
+                        if(threshold_compact){
+                            select_timers.push_back(selector.compact_threshold_tile(d_tlen.as<uint32_t>(),tile.domains,b,tile.dom0,
+                                                                                    scores,ldc,opt.stage1_thresh,diag_select_stream));
+                        }else enqueue_select(tile,scores,ldc);
+                    };
+                    auto enqueue_dump=[&](const DiagTargetTile& tile,const float* scores,int ldc){
+                        if(diag_dump_host.empty())return;
+                        for(int z=0;z<b;z++){
+                            CUDA_CHECK(cudaMemcpyAsync(diag_dump_host.data()+((size_t)(qb+z)*(size_t)tdb.hdr->n_doms+(size_t)tile.dom0),
+                                                       scores+(size_t)z*(size_t)ldc,(size_t)tile.domains*sizeof(float),
+                                                       cudaMemcpyDeviceToHost,diag_select_stream));
+                        }
+                    };
+                    auto enqueue_apply=[&](const DiagTargetTile& tile,float* scores,int ldc){
+                        if(!opt.diag_znorm)return;
+                        diag_znorm_apply<<<dim3((tile.domains+255)/256,b),256,0,diag_select_stream>>>(scores,
+                            d_tlen.as<uint32_t>(),tile.dom0,tile.domains,ldc,norm_moments.as<DiagRowMoments>());
+                        CUDA_CHECK(cudaGetLastError());
                     };
                     if(opt.diag_znorm){
-                        CUDA_CHECK(cudaMemset(norm_moments.p,0,(size_t)b*sizeof(DiagRowMoments)));
+                        CUDA_CHECK(cudaMemsetAsync(norm_moments.p,0,(size_t)b*sizeof(DiagRowMoments),diag_select_stream));
                         memcpy_h2d(norm_self.p,diag_self_tids.data()+qb,(size_t)b*sizeof(int),&mem);
-                        for(size_t i=0;i<diag_stage1_tiles.size();i++){
-                            const auto& tile=diag_stage1_tiles[i];
-                            score_tile(i);
-                            diag_znorm_accumulate<<<b,256>>>(selector.scores.as<float>(),d_tlen.as<uint32_t>(),
-                                norm_self.as<int>(),tile.dom0,tile.domains,selector.ldc,norm_moments.as<DiagRowMoments>());
+                        run_scoring_pass([&](const DiagTargetTile& tile,float* scores,int ldc){
+                            diag_znorm_accumulate<<<b,256,0,diag_select_stream>>>(scores,d_tlen.as<uint32_t>(),
+                                norm_self.as<int>(),tile.dom0,tile.domains,ldc,norm_moments.as<DiagRowMoments>());
                             CUDA_CHECK(cudaGetLastError());
+                            if(znorm_singlepass)enqueue_select(tile,scores,ldc);
+                        });
+                        finish_tile_timers();
+                        if(znorm_singlepass){
+                            const bool boundary_tie=selector.normalize_retained_keys(b,norm_moments.as<DiagRowMoments>());
+                            if(boundary_tie)selector.reset_batch(b,diag_select_stream);
+                            else znorm_selection_done=true;
                         }
                     }
-                    for(size_t i=0;i<diag_stage1_tiles.size();i++){
-                        const auto& tile=diag_stage1_tiles[i];
-                        const auto dom0=tile.dom0;
-                        const int tn=tile.domains;
-                        score_tile(i);
-                        if(opt.diag_znorm){
-                            diag_znorm_apply<<<dim3((tn+255)/256,b),256>>>(selector.scores.as<float>(),
-                                d_tlen.as<uint32_t>(),dom0,tn,selector.ldc,norm_moments.as<DiagRowMoments>());
-                            CUDA_CHECK(cudaGetLastError());
+                    if(!znorm_selection_done){
+                        if(use_znorm_cache){
+                            join_default_stream_into_diag_streams();
+                            for(size_t i=0;i<diag_stage1_tiles.size();i++){
+                                const auto& tile=diag_stage1_tiles[i];
+                                float* scores=znorm_cache.as<float>()+tile.dom0;
+                                enqueue_apply(tile,scores,znorm_cache_ldc);
+                                enqueue_dump(tile,scores,znorm_cache_ldc);
+                                enqueue_selection(tile,scores,znorm_cache_ldc);
+                            }
+                        }else{
+                            run_scoring_pass([&](const DiagTargetTile& tile,float* scores,int ldc){
+                                enqueue_apply(tile,scores,ldc);
+                                enqueue_dump(tile,scores,ldc);
+                                enqueue_selection(tile,scores,ldc);
+                            });
                         }
-                        if(!diag_dump_host.empty()){
-                            for(int z=0;z<b;z++){
-                                memcpy_d2h(diag_dump_host.data()+((size_t)(qb+z)*(size_t)tdb.hdr->n_doms+(size_t)dom0),
-                                           selector.scores.as<float>()+(size_t)z*(size_t)selector.ldc,(size_t)tn*sizeof(float));
+                        finish_tile_timers();
+                        if(threshold_compact){
+                            std::vector<int> raw_counts;
+                            selector.download_raw_counts(b,raw_counts);
+                            const bool overflow=std::any_of(raw_counts.begin(),raw_counts.end(),
+                                                            [&](int n){return n>selector.K;});
+                            if(!overflow){
+                                select_timers.push_back(selector.finish_threshold_keys(b,diag_select_stream));
+                                finish_tile_timers();
+                            }else{
+                                selector.reset_batch(b,diag_select_stream);
+                                if(use_znorm_cache){
+                                    join_default_stream_into_diag_streams();
+                                    for(size_t i=0;i<diag_stage1_tiles.size();i++){
+                                        const auto& tile=diag_stage1_tiles[i];
+                                        enqueue_select(tile,znorm_cache.as<float>()+tile.dom0,znorm_cache_ldc);
+                                    }
+                                }else{
+                                    run_scoring_pass([&](const DiagTargetTile& tile,float* scores,int ldc){
+                                        enqueue_apply(tile,scores,ldc);
+                                        enqueue_dump(tile,scores,ldc);
+                                        enqueue_select(tile,scores,ldc);
+                                    });
+                                }
+                                finish_tile_timers();
                             }
                         }
-                        selector.select_tile(d_tlen.as<uint32_t>(),tn,b,dom0,select_s);
                     }
                 }else{
                     for(uint32_t dom0=0;dom0<tdb.hdr->n_doms;dom0+=(uint32_t)max_tile_domains){
@@ -9177,6 +9837,8 @@ struct SearchEngine {
               <<"  \"diag_build_s\": "<<diagrt.build_s<<",\n  \"diag_null_s\": "<<diagrt.null_s<<",\n  \"diag_kernel_s\": "<<diagrt.kernel_s<<",\n"
               <<"  \"stage1_only\": "<<(opt.stage1_only?"true":"false")<<",\n"
               <<"  \"diag_znorm\": "<<(opt.diag_znorm?"true":"false")<<",\n"
+              <<"  \"diag_packed_group_ctas_per_sm\": "<<diag_ws.packed_group_ctas_per_sm<<",\n"
+              <<"  \"diag_packed_longq_ctas_per_sm\": "<<diag_ws.packed_longq_ctas_per_sm<<",\n"
               <<"  \"diag_index_file_bytes\": "<<diag_index_file_bytes<<",\n"
               <<"  \"diag_index_open_s\": "<<diag_index_open_s<<",\n"
               <<"  \"diag_trust_sidecars\": "<<(opt.diag_trust_sidecars?"true":"false")<<",\n"
