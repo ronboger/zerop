@@ -19,6 +19,7 @@ CONTENT_DIR = ROOT / "docs_content"
 STATIC_DIR = ROOT / "static"
 DOCS_STATIC_DIR = STATIC_DIR / "docs"
 BASE_URL = "https://0psearch.com"
+ATLAS_URL = "https://atlas.0psearch.com/"
 PAPER_URL = "https://doi.org/10.64898/2026.12.03.771265"
 PAPER_TITLE = "A zero-parameter biophysical model outperforms learned protein structural alignments"
 GITHUB_URL = "https://github.com/ronboger/zerop"
@@ -368,7 +369,11 @@ def nav_html(active_key, *, footer=False):
         ("/docs/validation/", "Validation", "validation"),
     ]
     whats_new = ("/#whats-new", "What's new", "whats-new")
-    links = [(PAPER_URL, "Paper", "paper"), (GITHUB_URL, "GitHub", "github")]
+    links = [
+        (ATLAS_URL, "Atlas", "atlas"),
+        (PAPER_URL, "Paper", "paper"),
+        (GITHUB_URL, "GitHub", "github"),
+    ]
     # Same order as the homepage header and footer.
     entries.extend([whats_new] + links if footer else links + [whats_new])
     rendered = []

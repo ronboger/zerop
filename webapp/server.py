@@ -336,6 +336,7 @@ def render_llms_txt(public_url: str = DEFAULT_PUBLIC_URL) -> bytes:
         "- SCOPe40: 11,202 domains for fold and superfamily classification\n\n"
         "## Resources\n\n"
         f"- [Search]({base_url}/): Interactive browser search across 5M+ structures and pairwise 3D alignment\n"
+        "- [0p-Atlas](https://atlas.0psearch.com/): Interactive fold map, structural phylogeny, and MSAs across 2.03M AlphaFold DB structures\n"
         f"- [Search and alignment guide]({base_url}/docs/): Supported inputs, reading scores and probabilities, "
         "and upload privacy\n"
         f"- [Database selection guide]({base_url}/docs/#databases): How to choose among AFDB-Clusters, "

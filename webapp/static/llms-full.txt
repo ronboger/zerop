@@ -103,6 +103,7 @@ Aggregate, cookie-free counters monitor server health. Query IDs, sequences, and
 
 ## Benchmarks, code, databases, and paper
 
+- [0p-Atlas](https://atlas.0psearch.com/): interactive fold map, structural phylogeny, and MSAs across 2.03M AlphaFold DB structures.
 - [Validation results](https://0psearch.com/docs/validation/): benchmark conditions, retrieval sensitivity, and residue-alignment accuracy.
 - [Source code and command-line quick start](https://github.com/ronboger/zerop#quick-start) for installation, local search, and alignment.
 - [Prebuilt databases on Zenodo](https://doi.org/10.5281/zenodo.25293491): compact searchable database files.
