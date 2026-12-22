@@ -35,6 +35,7 @@ svg { flex: none; }
 .skip-link { position: fixed; z-index: 60; top: 8px; left: 12px; transform: translateY(calc(-100% - 12px));
   padding: 8px 12px; border-radius: 8px; background: var(--card); font-weight: 600; }
 .skip-link:focus { transform: none; }
+main:focus { outline: none; }
 
 /* ---------------------------------------------------------------- top bar */
 .top { position: sticky; top: 0; z-index: 20; background: rgba(250,248,244,.86); backdrop-filter: saturate(1.4) blur(10px);

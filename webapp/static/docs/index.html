@@ -72,7 +72,21 @@
         "@id": "https://0psearch.com/#app"
       },
       "citation": {
-        "@id": "https://0psearch.com/#paper"
+        "@type": "ScholarlyArticle",
+        "@id": "https://0psearch.com/#paper",
+        "headline": "A zero-parameter biophysical model outperforms learned protein structural alignments",
+        "url": "https://doi.org/10.64898/2026.12.03.771265",
+        "datePublished": "2026-12-07",
+        "author": [
+          {
+            "@type": "Person",
+            "name": "Ron S. Boger"
+          },
+          {
+            "@type": "Person",
+            "name": "Jennifer A. Doudna"
+          }
+        ]
       }
     },
     {
@@ -112,8 +126,9 @@
       <a href="/">Search</a>
       <a href="/docs/" aria-current="page">Docs</a>
       <a href="/docs/validation/">Validation</a>
-      <a href="https://doi.org/10.64898/2026.12.03.771265" target="_blank" rel="noopener">Paper <span class="ext" aria-hidden="true">↗</span></a>
+      <a href="https://doi.org/10.64898/2026.12.03.771265" class="accent" target="_blank" rel="noopener">Paper <span class="ext" aria-hidden="true">↗</span></a>
       <a href="https://github.com/ronboger/zerop" target="_blank" rel="noopener">GitHub <span class="ext" aria-hidden="true">↗</span></a>
+      <a href="/#whats-new">What's new</a>
     </nav>
   </div>
 </header>
@@ -154,14 +169,14 @@
 <h3 id="55d-local-c-alpha-geometry-zero-parameters">55D local Cα geometry, zero parameters</h3>
 <p>For each residue, 0p reflects the midpoint of its two adjacent Cα atoms through Cα_i. These centers select 4 nearby non-adjacent spatial neighbors. It then computes 10 local geometric measurements (distances, angles, sequence separations, and chirality) plus their 45 pairwise products. The resulting 55-dimensional vector is standardized against an analytical 3D Gaussian-polymer null model. This uses no learned weights, no discrete structural alphabet, and no corpus-fitted descriptor statistics.</p>
 <h3 id="two-stage-search">Two-stage search</h3>
-<p>Stage 1 screens local domain databases with whole-chain 512D pooling and large remote databases with fast index-backed screening. Stage 2 runs continuous Smith–Waterman alignment on shortlisted candidates. After 3D superposition, the default pure-MIT engine rescales the Smith–Waterman score as <code>SW × sqrt(TM_ms × lrLDDT)</code>.</p>
+<p>Stage 1 screens SCOPe40, CATH S40, and PDB50 with whole-chain 512D pooling. It screens the large predicted databases (AFDB-Clusters, ESM-Clusters, and BFVD30) with fast index-backed screening. Stage 2 runs continuous Smith–Waterman alignment on shortlisted candidates. After 3D superposition, the default pure-MIT engine rescales the Smith–Waterman score as <code>SW × sqrt(TM_ms × lrLDDT)</code>.</p>
 <h3 id="confidence-weighting-for-predicted-structures">Confidence weighting for predicted structures</h3>
 <p>0p applies continuous pLDDT weighting for predicted databases (AFDB-Clusters, ESM-Clusters, and BFVD30) and for predicted queries with pLDDT in the B-factor field or ModelCIF metadata. The weight rises linearly from pLDDT 50 to 80, reducing the influence of low-confidence residues. In local searches, any pLDDT weighting applies during alignment. Whole-chain prefiltering uses unweighted descriptors.</p>
 <p>The name "zero-parameter" refers to the structural model. It uses geometry without learning weights from training structures. Search settings still matter, and some configurations also use amino acid sequence information.</p>
 <h2 id="privacy">Data privacy for unpublished structures</h2>
 <p>0p processes uploads in memory and deletes any temporary files by the end of the request. We never persist or log uploaded coordinates or sequences, cache uploads or their results on our servers, or use uploads for training.</p>
 <p>For upload searches against AFDB-Clusters, ESM-Clusters, or BFVD30, 0p sends the parsed query chain to the remote search backend over HTTPS with <code>no_cache</code> requested. The backend discards the chain when the search completes.</p>
-<p>Searches by public PDB or AlphaFold ID can reuse results from volatile RAM caches for up to 1 hour on local databases and up to 24 hours on remote databases. Each remote database has a default 128 MB cap on compressed search results. Caches clear on restart or database updates.</p>
+<p>Searches by public PDB or AlphaFold ID can reuse results from volatile RAM caches for up to 1 hour on local databases (SCOPe40, CATH S40, and PDB50) and up to 24 hours on remote databases (AFDB-Clusters, ESM-Clusters, and BFVD30). Each remote database has a default 128 MB cap on compressed search results. Caches clear on restart or database updates.</p>
 <p>Aggregate, cookie-free counters monitor server health. Query IDs, sequences, and coordinates are never tracked. For offline use with confidential structures, <a href="https://github.com/ronboger/zerop#quick-start">run 0p locally</a>.</p>
 <h2 id="resources">Benchmarks, code, databases, and paper</h2>
 <ul><li><a href="https://0psearch.com/docs/validation/">Validation results</a>: benchmark conditions, retrieval sensitivity, and residue-alignment accuracy.</li><li><a href="https://github.com/ronboger/zerop#quick-start">Source code and command-line quick start</a> for installation, local search, and alignment.</li><li><a href="https://doi.org/10.5281/zenodo.25293491">Prebuilt databases on Zenodo</a>: compact searchable database files.</li><li><a href="https://doi.org/10.64898/2026.12.03.771265">Boger and Doudna bioRxiv preprint</a>: methods, experiments, and benchmark details.</li></ul>

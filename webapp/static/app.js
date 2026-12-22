@@ -150,7 +150,11 @@ async function api(path, body, { retries = 1, onRetry = null, signal = null } = 
     const ct = r.headers.get('content-type') || '';
     let data = null;
     try { data = ct.includes('json') ? await r.json() : await r.text(); } catch (e) { data = null; }
-    if (r.ok) return data;
+    if (signal && signal.aborted) { const a = new ApiError('Cancelled.', 0); a.aborted = true; throw a; }
+    if (r.ok) {
+      if (data == null) throw new ApiError('The server response was interrupted. Please retry.', 0);
+      return data;
+    }
     if ((r.status === 503 || r.status === 429) && attempt < retries) {
       const ra = parseFloat(r.headers.get('retry-after'));
       const wait = isFinite(ra) && ra > 0 ? ra * 1000 : 1500;
@@ -234,13 +238,12 @@ function setAlpha(a, fromUser = false) {
   const ok = (state.info && state.info.conformal && state.info.conformal.alphas) || [0.1, 0.2];
   const v = ok.find(x => Math.abs(x - parseFloat(a)) < 1e-6);
   if (v == null) return;
-  const prev = state.alpha;
   state.alpha = v.toFixed(2);
   $$('#alpha-seg button').forEach(b => {
     const on = b.dataset.alpha === state.alpha;
     b.classList.toggle('on', on); b.setAttribute('aria-checked', on);
   });
-  if (!fromUser || prev === state.alpha || state.busy || state.mode !== 'search' || $('#results').hidden) return;
+  if (!fromUser || state.result?.request?.alpha === state.alpha || state.busy || state.mode !== 'search' || $('#results').hidden) return;
   // Results for this exact query and database are on screen: switch client-side when the last
   // response carries every alpha's hit list, else rerun (the server answers from its cache).
   const last = state.lastSearch;
@@ -334,7 +337,7 @@ function makeSlot(id, title) {
   s.setSrc = src => {
     if (s.src === src) return;
     s.src = src;
-    $$('.seg button', el).forEach(x => x.classList.toggle('on', x.dataset.src === src));
+    $$('.seg button', el).forEach(x => { const on = x.dataset.src === src; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
     $$('.src', el).forEach(x => x.hidden = !x.classList.contains('src-' + src));
     reset();
     note('');
@@ -773,6 +776,8 @@ async function run() {
       st.innerHTML = `Searched <b>${searched.toLocaleString()}</b> ${dbNoun(rdb)} in <b>${fmtMs(kern)} ms</b>.` +
         (r.cached ? ' <span class="muted">(cached result)</span>' : '') +
         (big ? ` <span class="muted">Round trip ${(rt / 1000).toFixed(1)} s.</span>` : '');
+      // The FNR target can change mid-search: show that hit list, or put the control back to match the results.
+      if (state.alpha !== request.alpha && !applyAlphaLocal(state.lastSearch, state.alpha)) setAlpha(request.alpha);
     } else {
       showPair(r);
       const ms = r.total_ms != null ? r.total_ms : r.seconds * 1000;
@@ -782,7 +787,7 @@ async function run() {
     revealResults();
   } catch (e) {
     if (seq !== state.reqSeq) return;
-    if (signal.aborted || e?.aborted) { st.innerHTML = 'Cancelled. <span class="muted">The previous results are still shown.</span>'; }
+    if (signal.aborted || e?.aborted) { st.innerHTML = 'Cancelled.' + (results.hidden ? '' : ' <span class="muted">The previous results are still shown.</span>'); }
     else { st.textContent = e.message; st.classList.add('err'); }
   } finally {
     clearInterval(timer);
@@ -907,9 +912,9 @@ function showSearch(r, rt, keepSid = null) {
   r.hits = Array.isArray(r.hits) ? r.hits : [];
   // Remote backends may send calibrated probabilities without the flag; derive it the same way.
   r.hits.forEach(h => { if (h.high_confidence == null && typeof h.p_fold === 'number') h.high_confidence = h.p_fold >= 0.5; });
-  state.result = r; state.searchDbKind = r.db_kind; state.hits = r.hits; state.query = r.query;
+  state.result = r; state.hits = r.hits; state.query = r.query;
   $('#results').hidden = false; $('#results').classList.remove('single');
-  const dbk = searchDbKind(r);
+  const dbk = state.searchDbKind = searchDbKind(r);
   const cath = dbk === 'cath';
   const dbi = resultDbInfo(r);
   $('#hits-sub').textContent = `${r.db_label || dbShort(dbi)}` + (r.searched != null ? ` · ${r.searched >= 1e6 ? fmtCount(r.searched) : r.searched.toLocaleString()} ${dbNoun(dbi)}` : '') + (r.scoring_profile?.conf_weight ? ' · pLDDT-weighted' : '');
@@ -1135,13 +1140,13 @@ function renderHits() {
   const total = state.hits.length, n = rows.length;
   const q = state.query || {};
   $('#hits-title').textContent = (n === total ? `${total} hit${total === 1 ? '' : 's'}` : `${n} of ${total} hits`) + ` for ${q.label} (${q.L} aa)`;
-  const plab = r.db_kind === 'cath' ? 'P(Topology)' : 'P(Fold)';
+  const kind = searchDbKind(r);
+  const plab = kind === 'cath' ? 'P(Topology)' : 'P(Fold)';
   $$('#pmin-seg button').forEach(b => {
     const t = parseFloat(b.dataset.pmin) || 0;
     const k = t ? state.hits.filter(h => h.p_fold != null && h.p_fold >= t).length : total;
     b.title = t ? `Show only hits with ${plab} ≥ ${Math.round(t * 100)}% (${k} of ${total})` : `Show all ${total} conformal hits`;
   });
-  const kind = searchDbKind(r);
   $$('#hits-card th[data-sort]').forEach(th => {
     const on = th.dataset.sort === state.sort.key;
     th.classList.toggle('sorted', on);
@@ -1204,7 +1209,7 @@ function renderHits() {
     const species = kind === 'bfvd' || kind === 'esm' ? '' : (h.species || '').replace(/\s*\[TaxId.*\]/, '');
     const prot = kind === 'pdb' || kind === 'bfvd' || kind === 'esm' ? '' : (h.protein && h.protein !== h.sid ? h.protein : '');
     const cls = [state.sel && state.sel.sid === h.sid ? 'sel' : '', h.high_confidence === false && mixed ? 'borderline-row' : ''].filter(Boolean).join(' ');
-    return `<tr data-sid="${esc(h.sid)}" class="${cls}" tabindex="0">
+    return `<tr data-sid="${esc(h.sid)}" class="${cls}" tabindex="0"${state.sel && state.sel.sid === h.sid ? ' aria-current="true"' : ''}>
       <td class="num muted">${h.rank}${h.conformal_pass === false ? '<span class="cp-out" title="Below the conformal Stage-1 cutoff">†</span>' : ''}</td>
       <td class="dom"><span class="mono">${esc(h.sid)}</span>${prot ? `<small class="prot" title="${esc(prot)}">${esc(prot)}</small>` : ''}${species ? `<small title="${esc(species)}">${esc(species)}</small>` : ''}</td>
       <td class="cls col-cls"${acc ? ` data-uniprot-acc="${esc(acc)}"` : ''}>${clsHtml}</td>
@@ -1264,7 +1269,11 @@ async function selectHit(h) {
   const dbId = result.db;
   const dbKind = searchDbKind(result);
   const acc = dbKind === 'afdb' || dbKind === 'bfvd' ? extractUniprotAcc(h.sid) : '';
-  $$('#hits tr').forEach(tr => tr.classList.toggle('sel', tr.dataset.sid === h.sid));
+  $$('#hits tr').forEach(tr => {
+    const on = tr.dataset.sid === h.sid;
+    tr.classList.toggle('sel', on);
+    if (on) tr.setAttribute('aria-current', 'true'); else tr.removeAttribute('aria-current');
+  });
   $('#detail-title').textContent = `${state.query.label} ↔ ${h.sid}`;
   const lineage = [h.cl, h.fold, h.superfamily, h.family].filter(Boolean).join(' › ');
   const viralMeta = dbKind === 'bfvd' ? [
@@ -1433,7 +1442,7 @@ function applyVisibility(render = true) {
   if (render) v.render();
 }
 
-// Round the alignment block width down to a multiple of 10, with a floor of 12 on narrow screens.
+// Round the alignment block width down to a multiple of 10 (min 10, max 120).
 function alnWidth() {
   const el = $('#aln');
   if (!el || !el.clientWidth) return 60;
@@ -1447,7 +1456,7 @@ function alnWidth() {
   const inner = el.clientWidth - parseFloat(cs.paddingLeft || 0) - parseFloat(cs.paddingRight || 0);
   const lab = window.innerWidth <= 600 ? 52 : 76;
   const n = Math.floor((inner - lab - cw * 6 - 4) / cw / 10) * 10;
-  return Math.max(12, Math.min(120, n));
+  return Math.max(10, Math.min(120, n));
 }
 
 function renderAln() {
@@ -1616,17 +1625,19 @@ function toast(text) {
 function setupViewer() {
   $$('.view-btns [data-style]').forEach(b => b.onclick = () => {
     state.style = b.dataset.style;
-    $$('.view-btns [data-style]').forEach(x => x.classList.toggle('on', x === b));
+    $$('.view-btns [data-style]').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b); });
     draw(false);
   });
   $('#aligned-toggle').onclick = e => {
     state.hlAligned = !state.hlAligned;
     e.currentTarget.classList.toggle('on', state.hlAligned);
+    e.currentTarget.setAttribute('aria-pressed', state.hlAligned);
     draw(false);
   };
   $('#spin').onclick = e => {
     state.spin = !state.spin;
     e.currentTarget.classList.toggle('on', state.spin);
+    e.currentTarget.setAttribute('aria-pressed', state.spin);
     if (state.viewer) state.viewer.spin(state.spin ? 'y' : false);
   };
   $$('.lg-btn').forEach(b => b.onclick = () => {

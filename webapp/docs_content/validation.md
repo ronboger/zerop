@@ -10,7 +10,7 @@ These figures exclude feature extraction from raw PDB files. A browser search al
 
 ## Sensitivity to distant structural matches {#sensitivity}
 
-On **10,203 held-out SCOPe40 queries**, 0p scored **0.194** on the Fold ROC5 metric. On **1,000 CATH S40 queries**, it scored **0.160** on Topology ROC5. These results used the two-stage search with sequence scoring and 3D rescoring at matched candidate counts.
+On **10,203 held-out SCOPe40 queries**, 0p scored **0.194** on the Fold ROC5 metric. On **1,000 CATH S40 development queries**, it scored **0.160** on Topology ROC5. These results used the two-stage search with sequence scoring and 3D rescoring at matched candidate counts.
 
 Both tests ask whether the search can recover proteins with a similar overall shape from different evolutionary groups. ROC5 measures how many relevant matches appear early in the results. It averages the fraction recovered before the first, second, third, fourth and fifth false hits. Higher scores mean more relevant matches appeared early. See Figure 2a–b and Supplementary Table S1d.
 

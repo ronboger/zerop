@@ -56,7 +56,7 @@
       "alternateName": "zerop",
       "url": "https://0psearch.com/",
       "description": "Ultrafast, sensitive protein structure search and accurate 3D alignments across 5M+ AlphaFold DB, ESM-Clusters, BFVD30, PDB50, CATH S40, and SCOPe40 structures.",
-      "softwareHelp": "https://0psearch.com/docs/#article",
+      "softwareHelp": { "@id": "https://0psearch.com/docs/#article" },
       "applicationCategory": "ScienceApplication",
       "applicationSubCategory": "Bioinformatics",
       "operatingSystem": "Any",
@@ -260,7 +260,7 @@
       <p class="desc" id="detail-desc"></p>
       <div class="metrics" id="metrics"></div>
       <div class="viewer-wrap" id="viewer-wrap">
-        <div id="viewer" aria-label="3D superposition"></div>
+        <div id="viewer" role="group" aria-label="3D superposition"></div>
         <div class="viewer-msg" id="viewer-msg" hidden></div>
         <div class="viewer-hint" id="viewer-hint" aria-hidden="true">Click the viewer, or hold Ctrl, to zoom with the wheel</div>
         <div class="viewer-tools">
@@ -269,12 +269,12 @@
             <button type="button" class="lg-btn" id="lg-t-btn" data-which="t" aria-pressed="true" title="Show or hide the hit structure"><i class="sw t" aria-hidden="true"></i><b id="lg-t">Hit</b></button>
           </div>
           <div class="view-btns">
-            <div class="seg seg-sm" role="radiogroup" aria-label="Representation">
-              <button class="on" data-style="cartoon">Cartoon</button>
-              <button data-style="trace">Cα trace</button>
+            <div class="seg seg-sm" role="group" aria-label="Representation">
+              <button class="on" data-style="cartoon" aria-pressed="true">Cartoon</button>
+              <button data-style="trace" aria-pressed="false">Cα trace</button>
             </div>
-            <button class="toggle on" id="aligned-toggle" title="Fade residues that are not in the alignment">Highlight aligned</button>
-            <button class="toggle" id="spin" title="Rotate the view">Spin</button>
+            <button class="toggle on" id="aligned-toggle" aria-pressed="true" title="Fade residues that are not in the alignment">Highlight aligned</button>
+            <button class="toggle" id="spin" aria-pressed="false" title="Rotate the view">Spin</button>
             <button class="ghost sm" id="reset-view" title="Reset the camera">Reset</button>
             <button class="ghost sm" id="png-view" disabled title="Save the current 3D view as a PNG image">PNG</button>
             <button class="ghost sm" id="fs-view" title="Show the 3D viewer full screen">Fullscreen</button>
@@ -359,9 +359,9 @@
 
 <template id="slot-tpl">
   <div class="slot-head"><h3 class="slot-title"></h3>
-    <div class="seg" role="radiogroup" aria-label="Input type">
-      <button type="button" data-src="id" class="on">PDB or AlphaFold ID</button>
-      <button type="button" data-src="file">Upload file</button>
+    <div class="seg" role="group" aria-label="Input type">
+      <button type="button" data-src="id" class="on" aria-pressed="true">PDB or AlphaFold ID</button>
+      <button type="button" data-src="file" aria-pressed="false">Upload file</button>
     </div>
   </div>
   <div class="src src-id">

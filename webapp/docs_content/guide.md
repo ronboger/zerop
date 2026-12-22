@@ -83,7 +83,7 @@ For each residue, 0p reflects the midpoint of its two adjacent Cα atoms through
 
 ### Two-stage search
 
-Stage 1 screens local domain databases with whole-chain 512D pooling and large remote databases with fast index-backed screening. Stage 2 runs continuous Smith–Waterman alignment on shortlisted candidates. After 3D superposition, the default pure-MIT engine rescales the Smith–Waterman score as `SW × sqrt(TM_ms × lrLDDT)`.
+Stage 1 screens SCOPe40, CATH S40, and PDB50 with whole-chain 512D pooling. It screens the large predicted databases (AFDB-Clusters, ESM-Clusters, and BFVD30) with fast index-backed screening. Stage 2 runs continuous Smith–Waterman alignment on shortlisted candidates. After 3D superposition, the default pure-MIT engine rescales the Smith–Waterman score as `SW × sqrt(TM_ms × lrLDDT)`.
 
 ### Confidence weighting for predicted structures
 
@@ -97,7 +97,7 @@ The name "zero-parameter" refers to the structural model. It uses geometry witho
 
 For upload searches against AFDB-Clusters, ESM-Clusters, or BFVD30, 0p sends the parsed query chain to the remote search backend over HTTPS with `no_cache` requested. The backend discards the chain when the search completes.
 
-Searches by public PDB or AlphaFold ID can reuse results from volatile RAM caches for up to 1 hour on local databases and up to 24 hours on remote databases. Each remote database has a default 128 MB cap on compressed search results. Caches clear on restart or database updates.
+Searches by public PDB or AlphaFold ID can reuse results from volatile RAM caches for up to 1 hour on local databases (SCOPe40, CATH S40, and PDB50) and up to 24 hours on remote databases (AFDB-Clusters, ESM-Clusters, and BFVD30). Each remote database has a default 128 MB cap on compressed search results. Caches clear on restart or database updates.
 
 Aggregate, cookie-free counters monitor server health. Query IDs, sequences, and coordinates are never tracked. For offline use with confidential structures, [run 0p locally](https://github.com/ronboger/zerop#quick-start).
 

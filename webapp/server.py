@@ -327,7 +327,7 @@ def render_llms_txt(public_url: str = DEFAULT_PUBLIC_URL) -> bytes:
         "# 0p (zerop)\n\n"
         "> Free, open-source protein structure search and 3D alignment. Search one of six databases "
         "totaling over 5 million protein structures, or align two protein chains pairwise.\n\n"
-        "### Searchable databases\n\n"
+        "Searchable databases:\n\n"
         "- AFDB-Clusters: 2,026,453 structures for finding distant homologs across predicted proteomes\n"
         "- ESM-Clusters: 1,583,999 structures for exploring microbial and environmental metagenomes\n"
         "- BFVD30: 1,291,880 structures for viral and phage protein discovery\n"

@@ -72,7 +72,21 @@
         "@id": "https://0psearch.com/#app"
       },
       "citation": {
-        "@id": "https://0psearch.com/#paper"
+        "@type": "ScholarlyArticle",
+        "@id": "https://0psearch.com/#paper",
+        "headline": "A zero-parameter biophysical model outperforms learned protein structural alignments",
+        "url": "https://doi.org/10.64898/2026.12.03.771265",
+        "datePublished": "2026-12-07",
+        "author": [
+          {
+            "@type": "Person",
+            "name": "Ron S. Boger"
+          },
+          {
+            "@type": "Person",
+            "name": "Jennifer A. Doudna"
+          }
+        ]
       }
     },
     {
@@ -118,8 +132,9 @@
       <a href="/">Search</a>
       <a href="/docs/">Docs</a>
       <a href="/docs/validation/" aria-current="page">Validation</a>
-      <a href="https://doi.org/10.64898/2026.12.03.771265" target="_blank" rel="noopener">Paper <span class="ext" aria-hidden="true">↗</span></a>
+      <a href="https://doi.org/10.64898/2026.12.03.771265" class="accent" target="_blank" rel="noopener">Paper <span class="ext" aria-hidden="true">↗</span></a>
       <a href="https://github.com/ronboger/zerop" target="_blank" rel="noopener">GitHub <span class="ext" aria-hidden="true">↗</span></a>
+      <a href="/#whats-new">What's new</a>
     </nav>
   </div>
 </header>
@@ -131,7 +146,7 @@
 <p>In the disk-backed benchmark, 0p averaged <strong>22.96 ms per query on SCOPe40</strong> and <strong>25.53 ms on CATH S40</strong>. The search kept up to 1,000 candidates for alignment. The researchers timed repeated runs after warm-up on 16 threads of an Intel Xeon Silver 4210.</p>
 <p>These figures exclude feature extraction from raw PDB files. A browser search also depends on the database size, upload time and server load. See Figure 4c and Supplementary Table S8b.</p>
 <h2 id="sensitivity">Sensitivity to distant structural matches</h2>
-<p>On <strong>10,203 held-out SCOPe40 queries</strong>, 0p scored <strong>0.194</strong> on the Fold ROC5 metric. On <strong>1,000 CATH S40 queries</strong>, it scored <strong>0.160</strong> on Topology ROC5. These results used the two-stage search with sequence scoring and 3D rescoring at matched candidate counts.</p>
+<p>On <strong>10,203 held-out SCOPe40 queries</strong>, 0p scored <strong>0.194</strong> on the Fold ROC5 metric. On <strong>1,000 CATH S40 development queries</strong>, it scored <strong>0.160</strong> on Topology ROC5. These results used the two-stage search with sequence scoring and 3D rescoring at matched candidate counts.</p>
 <p>Both tests ask whether the search can recover proteins with a similar overall shape from different evolutionary groups. ROC5 measures how many relevant matches appear early in the results. It averages the fraction recovered before the first, second, third, fourth and fifth false hits. Higher scores mean more relevant matches appeared early. See Figure 2a–b and Supplementary Table S1d.</p>
 <h2 id="alignment">Accuracy of residue alignments</h2>
 <p>The authors also tested whether 0p paired the same residues as human curators. They scored structure-only local alignments with exact residue-pair F1, a measure that balances correct predictions against missed pairs. A score of 1 means a perfect match to the reference.</p>

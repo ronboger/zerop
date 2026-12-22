@@ -20,6 +20,7 @@ STATIC_DIR = ROOT / "static"
 DOCS_STATIC_DIR = STATIC_DIR / "docs"
 BASE_URL = "https://0psearch.com"
 PAPER_URL = "https://doi.org/10.64898/2026.12.03.771265"
+PAPER_TITLE = "A zero-parameter biophysical model outperforms learned protein structural alignments"
 GITHUB_URL = "https://github.com/ronboger/zerop"
 ZENODO_URL = "https://doi.org/10.5281/zenodo.25293491"
 FONT_URL = (
@@ -341,7 +342,14 @@ def page_json_ld(page):
                     "url": BASE_URL + "/",
                 },
                 "about": {"@id": BASE_URL + "/#app"},
-                "citation": {"@id": BASE_URL + "/#paper"},
+                "citation": {
+                    "@type": "ScholarlyArticle",
+                    "@id": BASE_URL + "/#paper",
+                    "headline": PAPER_TITLE,
+                    "url": PAPER_URL,
+                    "datePublished": "2026-12-07",
+                    "author": author,
+                },
             },
             {
                 "@type": "BreadcrumbList",
@@ -359,18 +367,16 @@ def nav_html(active_key, *, footer=False):
         ("/docs/", "Docs", "guide"),
         ("/docs/validation/", "Validation", "validation"),
     ]
-    if footer:
-        entries.append(("/#whats-new", "What's new", "whats-new"))
-    entries.extend([
-        (PAPER_URL, "Paper", "paper"),
-        (GITHUB_URL, "GitHub", "github"),
-    ])
+    whats_new = ("/#whats-new", "What's new", "whats-new")
+    links = [(PAPER_URL, "Paper", "paper"), (GITHUB_URL, "GitHub", "github")]
+    # Same order as the homepage header and footer.
+    entries.extend([whats_new] + links if footer else links + [whats_new])
     rendered = []
     for href, label, key in entries:
         current = ' aria-current="page"' if key == active_key else ""
-        external = ""
+        external = ' class="accent"' if key == "paper" and not footer else ""
         if href.startswith("https://"):
-            external = ' target="_blank" rel="noopener"'
+            external += ' target="_blank" rel="noopener"'
             label += ' <span class="ext" aria-hidden="true">↗</span>'
         rendered.append('<a href="%s"%s%s>%s</a>' % (html.escape(href, quote=True), current, external, label))
     return "\n      ".join(rendered)
@@ -491,6 +497,8 @@ GUIDE_CSS = """
   --orange: #d95f02;
   --orange-soft: #fcebdd;
   --orange-ink: #a84802;
+  --orange-btn: #b84d00;
+  --orange-btn-hover: #993f00;
   --teal: #1b9e77;
   --teal-soft: #e1f3ec;
   --teal-ink: #137a5b;
@@ -516,11 +524,11 @@ body {
 }
 
 a {
-  color: var(--teal-ink);
+  color: var(--orange-ink);
   text-decoration-thickness: .08em;
   text-underline-offset: .18em;
 }
-a:hover { color: #0d6549; }
+a:hover { color: var(--orange-btn-hover); }
 code {
   font-family: var(--mono);
   font-size: .88em;
@@ -574,7 +582,8 @@ code {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px 22px;
+  gap: 12px 20px;
+  flex-wrap: wrap;
 }
 .brand {
   display: flex;
@@ -592,7 +601,7 @@ code {
   height: 36px;
   flex: none;
   border-radius: 10px;
-  background: #b84d00;
+  background: var(--orange-btn);
   color: #fff;
   font-size: 16px;
   font-weight: 700;
@@ -620,28 +629,36 @@ code {
 .site-nav {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 .site-nav a {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  min-height: 32px;
-  padding: 5px 11px;
-  border: 1px solid transparent;
+  padding: 5px 12px;
+  border: 1px solid var(--line);
   border-radius: 999px;
+  background: var(--card);
   color: var(--ink2);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
+  line-height: 1.5;
   text-decoration: none;
   white-space: nowrap;
 }
 .site-nav a:hover {
-  border-color: var(--line);
-  background: var(--card);
+  border-color: var(--ink2);
   color: var(--ink);
+}
+.site-nav a.accent {
+  border-color: var(--orange-btn);
+  background: var(--orange-btn);
+  color: #fff;
+}
+.site-nav a.accent:hover {
+  border-color: var(--orange-btn-hover);
+  background: var(--orange-btn-hover);
 }
 .site-nav a[aria-current="page"] {
   border-color: #bfe4d5;
@@ -651,6 +668,7 @@ code {
 .ext { font-size: 11px; }
 
 /* Article layout */
+#main-content:focus { outline: none; }
 #main-content,
 h1,
 h2,
@@ -682,9 +700,8 @@ h3 {
 }
 .docs-article h1 {
   margin: 0 0 20px;
-  font-size: clamp(2.35rem, 6.2vw, 4rem);
-  line-height: 1.02;
-  max-width: 12ch;
+  font-size: clamp(2rem, 4.6vw, 2.9rem);
+  line-height: 1.08;
 }
 .docs-article h2 {
   margin: 2.65rem 0 .85rem;
@@ -809,24 +826,15 @@ td strong { color: var(--ink); }
 }
 
 @media (max-width: 720px) {
-  /* Navigation can wrap to two rows on narrow screens. */
-  html { scroll-padding-top: 24px; }
+  /* The wrapped header scrolls away, as on the homepage. */
+  .site-header { position: static; }
+  #main-content,
+  h1,
+  h2,
+  h3 { scroll-margin-top: 16px; }
   .header-inner,
   .site-footer {
     padding-inline: 14px;
-  }
-  .header-inner {
-    align-items: flex-start;
-  }
-  .tagline { display: none; }
-  .site-nav {
-    justify-content: flex-end;
-    max-width: 230px;
-  }
-  .site-nav a {
-    min-height: 30px;
-    padding: 4px 9px;
-    font-size: 12.5px;
   }
   .docs-main {
     padding: 18px 10px 38px;
@@ -836,8 +844,7 @@ td strong { color: var(--ink); }
     padding: 26px 18px 34px;
   }
   .docs-article h1 {
-    max-width: none;
-    font-size: clamp(2.1rem, 11vw, 2.85rem);
+    font-size: clamp(1.8rem, 8vw, 2.4rem);
   }
   table {
     min-width: 660px;
@@ -846,9 +853,7 @@ td strong { color: var(--ink); }
 }
 
 @media (max-width: 420px) {
-  .brand-text { display: none; }
-  .header-inner { gap: 10px; }
-  .site-nav { max-width: calc(100vw - 78px); }
+  .site-nav a { padding: 4px 9px; font-size: 12px; }
   .docs-main { padding-top: 12px; }
   .docs-article { padding-right: 15px; padding-left: 15px; }
 }
