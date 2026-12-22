@@ -29,6 +29,7 @@ a:hover { text-decoration: underline; }
 svg { flex: none; }
 .muted { color: var(--muted); }
 .small { font-size: 12.5px; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 
 /* ---------------------------------------------------------------- top bar */
 .top { position: sticky; top: 0; z-index: 20; background: rgba(250,248,244,.86); backdrop-filter: saturate(1.4) blur(10px);

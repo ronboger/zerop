@@ -24,7 +24,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.formparsers import MultiPartException
 
@@ -164,7 +164,31 @@ def parse_alpha(raw) -> float:
 
 
 IMMUTABLE_CACHE = "public, max-age=31536000, immutable"
+DEFAULT_PUBLIC_URL = "https://0psearch.com"
 HASHED_ASSETS = {"style.css": "text/css; charset=utf-8", "app.js": "text/javascript; charset=utf-8"}
+ROOT_ASSETS = {
+    "favicon.ico": "image/x-icon",
+    "favicon.svg": "image/svg+xml",
+    "apple-touch-icon.png": "image/png",
+    "icon-192.png": "image/png",
+    "icon-512.png": "image/png",
+    "og-image.png": "image/png",
+    "site.webmanifest": "application/manifest+json; charset=utf-8",
+}
+
+
+_PUBLIC_ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9.-]+(?::\d{1,5})?$")
+
+
+def normalize_public_url(raw: str | None) -> str:
+    """Normalize an optional host-only public origin URL (default https://0psearch.com)."""
+    val = (raw or "").strip().rstrip("/")
+    if not val or not _PUBLIC_ORIGIN_RE.fullmatch(val):
+        return DEFAULT_PUBLIC_URL
+    parsed = urllib.parse.urlparse(val)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return DEFAULT_PUBLIC_URL
+    return val
 
 
 def load_hashed_assets(static_dir: Path) -> dict[str, tuple[bytes, str, str]]:
@@ -176,6 +200,18 @@ def load_hashed_assets(static_dir: Path) -> dict[str, tuple[bytes, str, str]]:
     return out
 
 
+def load_root_assets(static_dir: Path) -> dict[str, tuple[bytes, str, str]]:
+    """Read optional root-level icons, manifest, and Open Graph image if present."""
+    out = {}
+    base = Path(static_dir)
+    for name, media_type in ROOT_ASSETS.items():
+        p = base / name
+        if p.is_file():
+            body = p.read_bytes()
+            out[name] = (body, media_type, hashlib.sha256(body).hexdigest()[:8])
+    return out
+
+
 _CF_TOKEN_RE = re.compile(r"^[A-Za-z0-9]{16,64}$")
 
 
@@ -183,10 +219,18 @@ def render_index_html(
     html: str,
     assets: dict[str, tuple[bytes, str, str]],
     cf_analytics_token: str = "",
+    public_url: str = DEFAULT_PUBLIC_URL,
+    root_assets: dict[str, tuple[bytes, str, str]] | None = None,
 ) -> str:
-    """Point index.html at content-hashed assets and optionally inject Cloudflare Web Analytics."""
+    """Point index.html at content-hashed assets, public URL, and optional Cloudflare Web Analytics."""
     html = html.replace('href="style.css"', f'href="style.css?v={assets["style.css"][2]}"')
     html = html.replace('src="app.js"', f'src="app.js?v={assets["app.js"][2]}"')
+    base_url = normalize_public_url(public_url)
+    if base_url != DEFAULT_PUBLIC_URL:
+        html = html.replace(DEFAULT_PUBLIC_URL, base_url)
+    if root_assets and "og-image.png" in root_assets:
+        og_sha = root_assets["og-image.png"][2]
+        html = html.replace(f"{base_url}/og-image.png", f"{base_url}/og-image.png?v={og_sha}")
     tok = (cf_analytics_token or "").strip()
     if tok and _CF_TOKEN_RE.match(tok):
         tag = (
@@ -195,6 +239,83 @@ def render_index_html(
         )
         html = html.replace("</head>", tag, 1)
     return html
+
+
+def render_robots_txt(public_url: str = DEFAULT_PUBLIC_URL) -> bytes:
+    base_url = normalize_public_url(public_url)
+    return (
+        "User-agent: *\n"
+        "Allow: /\n"
+        "Disallow: /api/\n"
+        "Disallow: /healthz\n\n"
+        f"Sitemap: {base_url}/sitemap.xml\n"
+    ).encode("utf-8")
+
+
+def render_sitemap_xml(public_url: str = DEFAULT_PUBLIC_URL) -> bytes:
+    base_url = normalize_public_url(public_url)
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        "  <url>\n"
+        f"    <loc>{base_url}/</loc>\n"
+        "    <changefreq>weekly</changefreq>\n"
+        "    <priority>1.0</priority>\n"
+        "  </url>\n"
+        "</urlset>\n"
+    ).encode("utf-8")
+
+
+def render_llms_txt(public_url: str = DEFAULT_PUBLIC_URL) -> bytes:
+    base_url = normalize_public_url(public_url)
+    return (
+        "# 0p (zerop) — Zero-Parameter Protein Structure Search\n\n"
+        f"> Live web server: {base_url}/\n"
+        "> Source code (MIT): https://github.com/ronboger/zerop\n"
+        "> Preprint: Boger & Doudna, bioRxiv (2026), https://doi.org/10.64898/2026.12.03.771265\n"
+        "> Prebuilt databases (Zenodo): https://doi.org/10.5281/zenodo.25293491\n\n"
+        "## What 0p does\n"
+        "- Searches and aligns 3D protein structures using continuous 55D local C-alpha geometry and Smith-Waterman alignment.\n"
+        "- Zero trained neural network weights, zero discrete structural alphabets, and zero corpus-fitted descriptor statistics.\n"
+        "- Conformal recall control (FNR target selection) and calibrated Venn-Abers fold and superfamily homology probabilities.\n"
+        "- Continuous pLDDT confidence weighting for predicted structures.\n\n"
+        "## Searchable databases on 0psearch.com\n"
+        "- AFDB-Clusters: 2,026,453 AlphaFold DB cluster representatives\n"
+        "- ESM-Clusters: 1,583,999 AFESM metagenomic structures\n"
+        "- BFVD30: 1,291,880 viral protein structures (BFVD v3)\n"
+        "- PDB50: 76,080 RCSB PDB 50% sequence-identity representatives\n"
+        "- CATH S40: 30,744 non-redundant CATH domains\n"
+        "- SCOPe40: 11,202 SCOPe 2.01 domains\n"
+    ).encode("utf-8")
+
+
+class SeoHeadersMiddleware:
+    """Attach crawler hygiene and baseline security headers across HTML and API endpoints."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "")
+        is_noindex = path.startswith("/api/") or path == "/healthz"
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers", []))
+                existing = {k.lower() for k, _ in headers}
+                if b"x-content-type-options" not in existing:
+                    headers.append((b"x-content-type-options", b"nosniff"))
+                if b"referrer-policy" not in existing:
+                    headers.append((b"referrer-policy", b"strict-origin-when-cross-origin"))
+                if is_noindex and b"x-robots-tag" not in existing:
+                    headers.append((b"x-robots-tag", b"noindex, nofollow"))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
 
 
 class UsageStats:
@@ -589,7 +710,8 @@ def create_app(engine: FastZeroPEngine, static_dir: str | Path) -> FastAPI:
     # Middleware order (added inner -> outer):
     # 1. BodyLimitMiddleware (innermost, runs after auth/rate/slot admission and streams 413 on overflow)
     # 2. GuardMiddleware (auth -> rate limit -> bounded slot admission BEFORE multipart parsing)
-    # 3. CORSMiddleware (outermost: handles OPTIONS preflights and adds CORS headers to 401/413/429/503)
+    # 3. SeoHeadersMiddleware (covers 401/413/429/503 and normal responses: X-Robots-Tag, nosniff, Referrer-Policy)
+    # 4. CORSMiddleware (outermost: handles OPTIONS preflights and adds CORS headers to all responses)
     app.add_middleware(BodyLimitMiddleware)
     app.add_middleware(
         GuardMiddleware,
@@ -602,13 +724,14 @@ def create_app(engine: FastZeroPEngine, static_dir: str | Path) -> FastAPI:
         guarded_paths=rate_limited_paths,
         slot_paths=slot_paths,
     )
+    app.add_middleware(SeoHeadersMiddleware)
 
     cors_raw = os.environ.get("ZEROP_CORS_ORIGINS", "*").strip()
     origins = ["*"] if cors_raw == "*" else [o.strip() for o in cors_raw.split(",") if o.strip()]
     app.add_middleware(
         CORSMiddleware,
         allow_origins=origins,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "HEAD", "OPTIONS"],
         allow_headers=["*"],
     )
 
@@ -744,8 +867,10 @@ def create_app(engine: FastZeroPEngine, static_dir: str | Path) -> FastAPI:
     stats_token = os.environ.get("ZEROP_STATS_TOKEN", "").strip()
     cf_token = os.environ.get("ZEROP_CF_ANALYTICS_TOKEN", "").strip()
 
-    @app.get("/healthz")
-    def healthz():
+    @app.api_route("/healthz", methods=["GET", "HEAD"])
+    def healthz(request: Request):
+        if request.method == "HEAD":
+            return Response(status_code=200)
         return {"ok": True, "databases": list(engine.galleries.keys()) + list(engine.remotes.keys())}
 
     @app.get("/api/stats")
@@ -1008,30 +1133,99 @@ def create_app(engine: FastZeroPEngine, static_dir: str | Path) -> FastAPI:
         return await asyncio.to_thread(g.search_domains, q, min(max(1, limit), 50))
 
     static_dir = Path(static_dir)
+
+    @app.api_route("/static/index.html", methods=["GET", "HEAD"])
+    def static_index_redirect():
+        return RedirectResponse("/", status_code=301)
+
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
     # Content-hashed cache busting: index.html is never cached and points at style.css?v=<sha8> /
     # app.js?v=<sha8>, so browsers keep each asset version forever and pick up a new one at once.
+    public_url = normalize_public_url(os.environ.get("ZEROP_PUBLIC_URL"))
     assets = load_hashed_assets(static_dir)
-    index_html = render_index_html((static_dir / "index.html").read_text(), assets, cf_analytics_token=cf_token)
+    root_assets = load_root_assets(static_dir)
+    index_path = static_dir / "index.html"
+    index_html = render_index_html(
+        index_path.read_text(encoding="utf-8"),
+        assets,
+        cf_analytics_token=cf_token,
+        public_url=public_url,
+        root_assets=root_assets,
+    )
+    index_bytes = index_html.encode("utf-8")
+    robots_bytes = render_robots_txt(public_url)
+    sitemap_bytes = render_sitemap_xml(public_url)
+    llms_bytes = render_llms_txt(public_url)
+
+    def _etag_matches(request: Request, sha8: str) -> bool:
+        inm = request.headers.get("if-none-match", "")
+        if not inm:
+            return False
+        target = f'"{sha8}"'
+        for part in inm.split(","):
+            tok = part.strip()
+            if tok == "*" or tok == target or tok == f"W/{target}":
+                return True
+        return False
+
+    def bytes_response(request: Request, body: bytes, media_type: str, headers: dict[str, str]) -> Response:
+        out_headers = dict(headers)
+        out_headers["Content-Length"] = str(len(body))
+        content = b"" if request.method == "HEAD" else body
+        return Response(content, media_type=media_type, headers=out_headers)
 
     def asset_response(name: str, request: Request) -> Response:
         body, media_type, sha8 = assets[name]
         cache = IMMUTABLE_CACHE if request.query_params.get("v") == sha8 else "no-cache"
-        return Response(body, media_type=media_type, headers={"Cache-Control": cache, "ETag": f'"{sha8}"'})
+        hdrs = {"Cache-Control": cache, "ETag": f'"{sha8}"'}
+        if _etag_matches(request, sha8):
+            return Response(status_code=304, headers=hdrs)
+        return bytes_response(request, body, media_type, hdrs)
 
-    @app.get("/style.css")
+    def root_asset_response(name: str, request: Request) -> Response:
+        if name not in root_assets:
+            raise HTTPException(404, "Not Found")
+        body, media_type, sha8 = root_assets[name]
+        cache = IMMUTABLE_CACHE if request.query_params.get("v") == sha8 else "public, max-age=86400"
+        hdrs = {"Cache-Control": cache, "ETag": f'"{sha8}"'}
+        if _etag_matches(request, sha8):
+            return Response(status_code=304, headers=hdrs)
+        return bytes_response(request, body, media_type, hdrs)
+
+    @app.api_route("/style.css", methods=["GET", "HEAD"])
     def root_css(request: Request):
         return asset_response("style.css", request)
 
-    @app.get("/app.js")
+    @app.api_route("/app.js", methods=["GET", "HEAD"])
     def root_js(request: Request):
         return asset_response("app.js", request)
 
-    @app.get("/")
+    for _asset_name in ROOT_ASSETS:
+        def _make_root_route(name: str):
+            @app.api_route(f"/{name}", methods=["GET", "HEAD"])
+            def _serve_root_asset(request: Request):
+                return root_asset_response(name, request)
+            _serve_root_asset.__name__ = f"root_asset_{name.replace('.', '_').replace('-', '_')}"
+        _make_root_route(_asset_name)
+
+    @app.api_route("/robots.txt", methods=["GET", "HEAD"])
+    def robots_txt(request: Request):
+        return bytes_response(request, robots_bytes, "text/plain; charset=utf-8", {"Cache-Control": "public, max-age=86400"})
+
+    @app.api_route("/sitemap.xml", methods=["GET", "HEAD"])
+    def sitemap_xml(request: Request):
+        return bytes_response(request, sitemap_bytes, "application/xml; charset=utf-8", {"Cache-Control": "public, max-age=86400"})
+
+    @app.api_route("/llms.txt", methods=["GET", "HEAD"])
+    def llms_txt(request: Request):
+        return bytes_response(request, llms_bytes, "text/plain; charset=utf-8", {"Cache-Control": "public, max-age=86400"})
+
+    @app.api_route("/", methods=["GET", "HEAD"])
     def index(request: Request):
-        stats.record_page_view(request.headers.get("referer"))
-        return HTMLResponse(index_html, headers={"Cache-Control": "no-cache"})
+        if request.method == "GET":
+            stats.record_page_view(request.headers.get("referer"))
+        return bytes_response(request, index_bytes, "text/html; charset=utf-8", {"Cache-Control": "no-cache"})
 
     return app
 

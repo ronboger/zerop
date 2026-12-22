@@ -1614,3 +1614,93 @@ def test_stats_endpoint_and_cf_analytics(mini_db, monkeypatch):
     assert body["totals"]["page_views"] == 1
     assert body["referrer_hosts"].get("t.co") == 1
     assert body["cf_analytics_enabled"] is True
+
+
+def test_seo_routes_head_and_headers(mini_db, monkeypatch):
+    """Verify robots.txt, sitemap.xml, llms.txt, root assets, HEAD support, and X-Robots-Tag."""
+    import xml.etree.ElementTree as ET
+    from fastapi.testclient import TestClient
+    from webapp.engine import FastZeroPEngine
+    from webapp.server import create_app
+
+    static_dir = Path(__file__).resolve().parents[1] / "webapp" / "static"
+    eng = FastZeroPEngine([dict(id="mini", label="Mini", kind="scope", prefix=str(mini_db))], BINARY, threads=2)
+
+    monkeypatch.setenv("ZEROP_PUBLIC_URL", "https://search.example.org/")
+    monkeypatch.setenv("ZEROP_STATS_TOKEN", "seo-stats-token")
+    c = TestClient(create_app(eng, static_dir))
+
+    # HEAD on / must succeed without incrementing page_views
+    h_root = c.head("/")
+    assert h_root.status_code == 200
+    assert h_root.content == b""
+    assert int(h_root.headers["content-length"]) > 1000
+    assert h_root.headers["x-content-type-options"] == "nosniff"
+    assert h_root.headers["referrer-policy"] == "strict-origin-when-cross-origin"
+    assert "x-robots-tag" not in h_root.headers
+    assert c.get("/api/stats", headers={"Authorization": "Bearer seo-stats-token"}).json()["totals"]["page_views"] == 0
+
+    # Canonical, OG URL, and versioned OG image reflect ZEROP_PUBLIC_URL
+    r_root = c.get("/")
+    assert r_root.status_code == 200
+    assert '<link rel="canonical" href="https://search.example.org/">' in r_root.text
+    assert 'property="og:url" content="https://search.example.org/"' in r_root.text
+    assert "https://search.example.org/og-image.png?v=" in r_root.text
+    assert "https://0psearch.com" not in r_root.text
+
+    # robots.txt, sitemap.xml, llms.txt (both GET and HEAD)
+    r_robots = c.get("/robots.txt")
+    assert r_robots.status_code == 200
+    assert "Disallow: /api/" in r_robots.text
+    assert "Sitemap: https://search.example.org/sitemap.xml" in r_robots.text
+    assert c.head("/robots.txt").status_code == 200
+
+    r_sm = c.get("/sitemap.xml")
+    assert r_sm.status_code == 200 and "xml" in r_sm.headers["content-type"]
+    tree = ET.fromstring(r_sm.text)
+    locs = [el.text for el in tree.iter() if el.tag.endswith("loc")]
+    assert locs == ["https://search.example.org/"]
+    assert c.head("/sitemap.xml").status_code == 200
+
+    r_llms = c.get("/llms.txt")
+    assert r_llms.status_code == 200 and "https://search.example.org/" in r_llms.text
+    assert c.head("/llms.txt").status_code == 200
+
+    # Root icons, OG image, webmanifest, and CSS/JS support GET & HEAD
+    for path in (
+        "/style.css",
+        "/app.js",
+        "/favicon.ico",
+        "/favicon.svg",
+        "/apple-touch-icon.png",
+        "/icon-192.png",
+        "/icon-512.png",
+        "/og-image.png",
+        "/site.webmanifest",
+    ):
+        rg = c.get(path)
+        rh = c.head(path)
+        assert rg.status_code == 200 and len(rg.content) > 0, path
+        assert rh.status_code == 200 and rh.content == b"" and int(rh.headers["content-length"]) == len(rg.content), path
+
+    # API and health endpoints must carry X-Robots-Tag: noindex, nofollow (even on 401/HEAD)
+    for api_path in ("/healthz", "/api/info", "/api/databases"):
+        ra = c.get(api_path)
+        assert ra.status_code == 200, api_path
+        assert ra.headers.get("x-robots-tag") == "noindex, nofollow", api_path
+    assert c.head("/healthz").status_code == 200
+    r_401 = c.get("/api/stats")
+    assert r_401.status_code == 401 and r_401.headers.get("x-robots-tag") == "noindex, nofollow"
+
+    # /static/index.html redirects to / rather than leaking raw template
+    r_raw = c.get("/static/index.html", follow_redirects=False)
+    assert r_raw.status_code == 301 and r_raw.headers["location"] == "/"
+
+    # Conditional ETag returns 304 on root assets
+    og_etag = c.get("/og-image.png").headers["etag"]
+    assert c.get("/og-image.png", headers={"If-None-Match": og_etag}).status_code == 304
+
+    # Host-only origin validation rejects path/query overrides
+    from webapp.server import DEFAULT_PUBLIC_URL, normalize_public_url
+    assert normalize_public_url("https://example.org/subpath") == DEFAULT_PUBLIC_URL
+    assert normalize_public_url("https://example.org:8443/") == "https://example.org:8443"

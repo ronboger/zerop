@@ -21,6 +21,40 @@ def test_public_search_assets():
         assert "gpu" not in content.lower(), name
 
 
+def test_seo_metadata_and_assets():
+    import json
+
+    index = (STATIC / "index.html").read_text(encoding="utf-8")
+    assert '<link rel="canonical" href="https://0psearch.com/">' in index
+    assert '<meta name="robots" content="index, follow' in index
+    assert 'property="og:url" content="https://0psearch.com/"' in index
+    assert 'property="og:image" content="https://0psearch.com/og-image.png"' in index
+    assert 'name="twitter:card" content="summary_large_image"' in index
+    assert 'name="twitter:image" content="https://0psearch.com/og-image.png"' in index
+    assert '<h2 class="sr-only">How 0p works</h2>' in index
+    assert "<noscript>" in index
+
+    m = re.search(r'<script type="application/ld\+json">\s*(\{.*?\})\s*</script>', index, re.S)
+    assert m, "JSON-LD structured data block missing"
+    ld = json.loads(m.group(1))
+    types = {item["@type"] for item in ld["@graph"]}
+    assert {"WebSite", "WebApplication", "SoftwareSourceCode", "Dataset", "ScholarlyArticle"}.issubset(types)
+
+    for name in (
+        "favicon.ico",
+        "favicon.svg",
+        "apple-touch-icon.png",
+        "icon-192.png",
+        "icon-512.png",
+        "og-image.png",
+        "site.webmanifest",
+    ):
+        p = STATIC / name
+        assert p.is_file() and p.stat().st_size > 0, name
+    manifest = json.loads((STATIC / "site.webmanifest").read_text(encoding="utf-8"))
+    assert manifest["start_url"] == "/" and len(manifest["icons"]) >= 2
+
+
 def test_public_search_javascript_syntax():
     node = shutil.which("node")
     if node is None:

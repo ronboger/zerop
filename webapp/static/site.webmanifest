@@ -1,0 +1,21 @@
+{
+  "name": "0p \u00b7 Protein Structure Search",
+  "short_name": "0p",
+  "description": "Zero-parameter protein structure search and 3D alignment across AlphaFold, ESM, BFVD, PDB, CATH, and SCOPe.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAF8F4",
+  "theme_color": "#FAF8F4",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

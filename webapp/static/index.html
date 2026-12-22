@@ -3,23 +3,124 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>0p · Protein structure search</title>
-<meta name="description" content="0p searches and aligns protein structures using continuous 55D local Cα geometry and Smith-Waterman alignment, with conformal recall control and calibrated homology probabilities.">
-<meta property="og:site_name" content="0p">
-<meta property="og:title" content="0p · Protein structure search">
-<meta property="og:description" content="Protein structure search and alignment from continuous 55D local Cα geometry, with conformal recall control and Venn-Abers homology probabilities.">
+<title>0p (zerop) · Fast Protein Structure Search &amp; 3D Alignment</title>
+<meta name="description" content="Free zero-parameter protein structure search &amp; 3D alignment across 5M+ AlphaFold, ESM, BFVD, PDB, CATH, and SCOPe structures with calibrated probabilities.">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<link rel="canonical" href="https://0psearch.com/">
+<meta property="og:site_name" content="0p (zerop)">
+<meta property="og:title" content="0p (zerop) · Fast Protein Structure Search &amp; 3D Alignment">
+<meta property="og:description" content="Free zero-parameter protein structure search &amp; 3D alignment across 5M+ AlphaFold, ESM, BFVD, PDB, CATH, and SCOPe structures with calibrated probabilities.">
 <meta property="og:type" content="website">
-<meta name="twitter:card" content="summary">
-<meta name="twitter:title" content="0p · Protein structure search">
-<meta name="twitter:description" content="Protein structure search and alignment from continuous 55D local Cα geometry, with conformal recall control and Venn-Abers homology probabilities.">
+<meta property="og:url" content="https://0psearch.com/">
+<meta property="og:locale" content="en_US">
+<meta property="og:image" content="https://0psearch.com/og-image.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="0p (zerop) zero-parameter protein structure search across 5M+ AlphaFold, ESM, BFVD, PDB, CATH, and SCOPe structures">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="0p (zerop) · Fast Protein Structure Search &amp; 3D Alignment">
+<meta name="twitter:description" content="Free zero-parameter protein structure search &amp; 3D alignment across 5M+ AlphaFold, ESM, BFVD, PDB, CATH, and SCOPe structures with calibrated probabilities.">
+<meta name="twitter:image" content="https://0psearch.com/og-image.png">
+<meta name="twitter:image:alt" content="0p (zerop) zero-parameter protein structure search across 5M+ AlphaFold, ESM, BFVD, PDB, CATH, and SCOPe structures">
 <meta name="theme-color" content="#FAF8F4">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23D95F02'/%3E%3Ctext x='32' y='43' font-family='Helvetica,Arial,sans-serif' font-size='30' font-weight='700' text-anchor='middle' fill='white'%3E0p%3C/text%3E%3C/svg%3E">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="dns-prefetch" href="https://cdn.jsdelivr.net">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 <script src="https://cdn.jsdelivr.net/npm/3dmol@2.4.2/build/3Dmol-min.js" defer></script>
 <script src="app.js" defer></script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": "https://0psearch.com/#website",
+      "name": "0p",
+      "alternateName": ["zerop", "0psearch", "0p Protein Structure Search"],
+      "url": "https://0psearch.com/",
+      "description": "Free zero-parameter protein structure search and 3D alignment from continuous 55D local C-alpha geometry.",
+      "inLanguage": "en"
+    },
+    {
+      "@type": "WebApplication",
+      "@id": "https://0psearch.com/#app",
+      "name": "0p Protein Structure Search",
+      "alternateName": "zerop",
+      "url": "https://0psearch.com/",
+      "description": "Search and align 3D protein structures across 5M+ AlphaFold DB, ESM-Clusters, BFVD30, PDB50, CATH S40, and SCOPe40 structures using analytical 55D local C-alpha descriptors, Smith-Waterman alignment, conformal recall control, and calibrated Venn-Abers homology probabilities.",
+      "applicationCategory": "ScienceApplication",
+      "applicationSubCategory": "Bioinformatics",
+      "operatingSystem": "Any",
+      "softwareVersion": "2.0",
+      "isAccessibleForFree": true,
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      },
+      "license": "https://opensource.org/licenses/MIT",
+      "isBasedOn": { "@id": "https://0psearch.com/#source" },
+      "author": [
+        { "@type": "Person", "name": "Ron S. Boger" },
+        { "@type": "Person", "name": "Jennifer A. Doudna" }
+      ],
+      "citation": { "@id": "https://0psearch.com/#paper" },
+      "featureList": [
+        "Zero-parameter 55D analytical C-alpha protein geometry",
+        "Search 5M+ structures across AFDB-Clusters, ESM-Clusters, BFVD30, PDB50, CATH S40, and SCOPe40",
+        "Pairwise 3D protein structure alignment and interactive superposition viewer",
+        "Conformal recall control (FNR target selection)",
+        "Calibrated Venn-Abers fold and superfamily homology probabilities",
+        "Continuous pLDDT confidence weighting for predicted protein structures"
+      ]
+    },
+    {
+      "@type": "SoftwareSourceCode",
+      "@id": "https://0psearch.com/#source",
+      "name": "zerop",
+      "codeRepository": "https://github.com/ronboger/zerop",
+      "license": "https://opensource.org/licenses/MIT",
+      "programmingLanguage": ["C++", "Python"],
+      "author": [
+        { "@type": "Person", "name": "Ron S. Boger" },
+        { "@type": "Person", "name": "Jennifer A. Doudna" }
+      ]
+    },
+    {
+      "@type": "Dataset",
+      "@id": "https://0psearch.com/#databases",
+      "name": "0p Prebuilt Protein Structure Databases",
+      "description": "Compact prebuilt 0p protein structure databases for AFDB-Clusters 2.0M, ESM-Clusters 1.6M, BFVD30 1.3M, PDB50, Clustered PDB, SCOPe40, CATH S40, and ECOD F40.",
+      "url": "https://doi.org/10.5281/zenodo.25293491",
+      "sameAs": "https://doi.org/10.5281/zenodo.25293491",
+      "creator": [
+        { "@type": "Person", "name": "Ron S. Boger" },
+        { "@type": "Person", "name": "Jennifer A. Doudna" }
+      ]
+    },
+    {
+      "@type": "ScholarlyArticle",
+      "@id": "https://0psearch.com/#paper",
+      "headline": "A zero-parameter biophysical model outperforms learned protein structural alignments",
+      "url": "https://www.biorxiv.org/content/10.64898/2026.12.03.771265v1",
+      "sameAs": "https://doi.org/10.64898/2026.12.03.771265",
+      "datePublished": "2026-12-03",
+      "publisher": { "@type": "Organization", "name": "bioRxiv" },
+      "author": [
+        { "@type": "Person", "name": "Ron S. Boger" },
+        { "@type": "Person", "name": "Jennifer A. Doudna" }
+      ]
+    }
+  ]
+}
+</script>
 </head>
 <body>
 <header class="top">
@@ -52,7 +153,7 @@
   <section class="hero">
     <div class="hero-copy">
       <h1>Protein structure search from continuous Cα geometry</h1>
-      <p class="lede">Search and align protein structures using 55-dimensional analytical Cα descriptors and Smith–Waterman, without trained weights or a discrete structural alphabet. Hit lists use conformal recall control and Venn–Abers fold and superfamily probabilities.</p>
+      <p class="lede">Search and align 3D protein structures with 0p (zerop) across 5M+ AlphaFold DB, ESM-Clusters, BFVD30, PDB50, CATH S40, and SCOPe40 structures using 55-dimensional analytical Cα descriptors and Smith–Waterman, without trained weights or a discrete structural alphabet. Hit lists use conformal recall control and calibrated Venn–Abers fold and superfamily probabilities.</p>
       <p class="cite">Boger &amp; Doudna, <a href="https://www.biorxiv.org/content/10.64898/2026.12.03.771265v1" target="_blank" rel="noopener"><i>bioRxiv</i> 2026</a> · <a href="https://www.biorxiv.org/content/10.64898/2026.12.03.771265v1" target="_blank" rel="noopener">Preprint ↗</a> · <a href="https://github.com/ronboger/zerop" target="_blank" rel="noopener">Source code ↗</a></p>
     </div>
   </section>
@@ -93,6 +194,7 @@
       </div>
     </div>
     <p class="status" id="status" role="status" aria-live="polite"></p>
+    <noscript><p class="status">Interactive browser search requires JavaScript. You can also run 0p (zerop) locally via <a href="https://github.com/ronboger/zerop" target="_blank" rel="noopener">github.com/ronboger/zerop</a>.</p></noscript>
   </section>
 
   <section class="results" id="results" hidden>
@@ -206,6 +308,7 @@
     </div>
   </dialog>
 
+  <h2 class="sr-only">How 0p works</h2>
   <details class="about card" id="how">
     <summary>
       <span class="about-title">How 0p works</span>
