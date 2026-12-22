@@ -64,6 +64,14 @@ def test_seo_metadata_and_assets():
     assert manifest["start_url"] == "/" and len(manifest["icons"]) >= 2
 
 
+@pytest.mark.parametrize("name", ("index.html", "docs/index.html", "docs/validation/index.html"))
+def test_seo_page_taglines_and_llms_link(name):
+    html = (STATIC / name).read_text(encoding="utf-8")
+    assert "Cα protein structure search" not in html
+    assert "Protein structure search" in html
+    assert '<link rel="describedby" href="/llms.txt" type="text/plain">' in html
+
+
 def test_docs_static_and_build_parity():
     builder = STATIC.parent / "build_docs.py"
     if builder.is_file():

@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Validation benchmarks — 0p</title>
-<meta name="description" content="Benchmark conditions and results for 0p search speed, distant structural-match sensitivity, and residue-alignment accuracy on SCOPe40, CATH S40, HOMSTRAD, MALIDUP, and MALISAM.">
+<meta name="description" content="Benchmarks for 0p search speed, distant fold sensitivity, and residue alignment accuracy on SCOPe40, CATH S40, HOMSTRAD, MALIDUP, and MALISAM.">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
 <link rel="canonical" href="https://0psearch.com/docs/validation/">
 <meta property="og:site_name" content="0p (zerop)">
 <meta property="og:title" content="Validation benchmarks — 0p">
-<meta property="og:description" content="Benchmark conditions and results for 0p search speed, distant structural-match sensitivity, and residue-alignment accuracy on SCOPe40, CATH S40, HOMSTRAD, MALIDUP, and MALISAM.">
+<meta property="og:description" content="Benchmarks for 0p search speed, distant fold sensitivity, and residue alignment accuracy on SCOPe40, CATH S40, HOMSTRAD, MALIDUP, and MALISAM.">
 <meta property="og:type" content="article">
 <meta property="og:url" content="https://0psearch.com/docs/validation/">
 <meta property="og:locale" content="en_US">
@@ -17,17 +17,18 @@
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="0p zero-parameter protein structure search and 3D alignment">
+<meta property="og:image:alt" content="0p (zerop) protein structure search and 3D alignment across 5M+ AlphaFold, ESM, BFVD, PDB, CATH, and SCOPe structures">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Validation benchmarks — 0p">
-<meta name="twitter:description" content="Benchmark conditions and results for 0p search speed, distant structural-match sensitivity, and residue-alignment accuracy on SCOPe40, CATH S40, HOMSTRAD, MALIDUP, and MALISAM.">
+<meta name="twitter:description" content="Benchmarks for 0p search speed, distant fold sensitivity, and residue alignment accuracy on SCOPe40, CATH S40, HOMSTRAD, MALIDUP, and MALISAM.">
 <meta name="twitter:image" content="https://0psearch.com/og-image.png">
-<meta name="twitter:image:alt" content="0p zero-parameter protein structure search and 3D alignment">
+<meta name="twitter:image:alt" content="0p (zerop) protein structure search and 3D alignment across 5M+ AlphaFold, ESM, BFVD, PDB, CATH, and SCOPe structures">
 <meta name="theme-color" content="#FAF8F4">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
+<link rel="describedby" href="/llms.txt" type="text/plain">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&display=swap" rel="stylesheet">
@@ -41,7 +42,7 @@
       "@id": "https://0psearch.com/docs/validation/#article",
       "headline": "How 0p was evaluated",
       "name": "Validation benchmarks — 0p",
-      "description": "Benchmark conditions and results for 0p search speed, distant structural-match sensitivity, and residue-alignment accuracy on SCOPe40, CATH S40, HOMSTRAD, MALIDUP, and MALISAM.",
+      "description": "Benchmarks for 0p search speed, distant fold sensitivity, and residue alignment accuracy on SCOPe40, CATH S40, HOMSTRAD, MALIDUP, and MALISAM.",
       "url": "https://0psearch.com/docs/validation/",
       "inLanguage": "en",
       "isAccessibleForFree": true,
@@ -68,25 +69,10 @@
         "url": "https://0psearch.com/"
       },
       "about": {
-        "@type": "SoftwareApplication",
-        "name": "0p Protein Structure Search",
-        "applicationCategory": "ScienceApplication",
-        "url": "https://0psearch.com/"
+        "@id": "https://0psearch.com/#app"
       },
       "citation": {
-        "@type": "ScholarlyArticle",
-        "headline": "A zero-parameter biophysical model outperforms learned protein structural alignments",
-        "sameAs": "https://doi.org/10.64898/2026.12.03.771265",
-        "author": [
-          {
-            "@type": "Person",
-            "name": "Ron S. Boger"
-          },
-          {
-            "@type": "Person",
-            "name": "Jennifer A. Doudna"
-          }
-        ]
+        "@id": "https://0psearch.com/#paper"
       }
     },
     {
@@ -125,15 +111,15 @@
       <span class="mark">0p</span>
       <span class="brand-text">
         <span class="wordmark">0p</span>
-        <span class="tagline">Cα protein structure search</span>
+        <span class="tagline">Protein structure search</span>
       </span>
     </a>
     <nav class="site-nav" aria-label="Documentation navigation">
-        <a href="/">Search</a>
-        <a href="/docs/">Guide</a>
-        <a href="/docs/validation/" aria-current="page">Validation</a>
-        <a href="https://doi.org/10.64898/2026.12.03.771265">Paper</a>
-        <a href="https://github.com/ronboger/zerop">GitHub</a>
+      <a href="/">Search</a>
+      <a href="/docs/">Docs</a>
+      <a href="/docs/validation/" aria-current="page">Validation</a>
+      <a href="https://doi.org/10.64898/2026.12.03.771265" target="_blank" rel="noopener">Paper <span class="ext" aria-hidden="true">↗</span></a>
+      <a href="https://github.com/ronboger/zerop" target="_blank" rel="noopener">GitHub <span class="ext" aria-hidden="true">↗</span></a>
     </nav>
   </div>
 </header>
@@ -158,13 +144,14 @@
 </main>
 <footer class="site-footer">
   <div class="footer-inner">
-    <span class="footer-brand"><strong>0p</strong> · Cα protein structure search</span>
+    <span class="footer-brand"><strong>0p</strong> · Protein structure search</span>
     <nav class="footer-nav" aria-label="Footer navigation">
       <a href="/">Search</a>
-      <a href="/docs/">Guide</a>
-      <a href="/docs/validation/">Validation</a>
-      <a href="https://doi.org/10.64898/2026.12.03.771265">Paper</a>
-      <a href="https://github.com/ronboger/zerop">GitHub</a>
+      <a href="/docs/">Docs</a>
+      <a href="/docs/validation/" aria-current="page">Validation</a>
+      <a href="/#whats-new">What's new</a>
+      <a href="https://doi.org/10.64898/2026.12.03.771265" target="_blank" rel="noopener">Paper <span class="ext" aria-hidden="true">↗</span></a>
+      <a href="https://github.com/ronboger/zerop" target="_blank" rel="noopener">GitHub <span class="ext" aria-hidden="true">↗</span></a>
     </nav>
   </div>
   <p class="footer-cite">Cite: Boger &amp; Doudna, <a href="https://doi.org/10.64898/2026.12.03.771265"><i>bioRxiv</i> 2026</a> · Databases: <a href="https://doi.org/10.5281/zenodo.25293491">Zenodo</a></p>

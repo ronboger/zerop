@@ -1,7 +1,7 @@
 {
-  "name": "0p \u00b7 Protein Structure Search",
+  "name": "0p — Protein Structure Search",
   "short_name": "0p",
-  "description": "Zero-parameter protein structure search and 3D alignment across AlphaFold, ESM, BFVD, PDB, CATH, and SCOPe.",
+  "description": "Ultrafast, sensitive protein structure search and accurate 3D alignments across 5M+ structures.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#FAF8F4",

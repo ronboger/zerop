@@ -52,9 +52,8 @@ code {
 }
 
 :focus-visible {
-  outline: 3px solid rgba(217, 95, 2, .52);
-  outline-offset: 3px;
-  border-radius: 6px;
+  outline: 2px solid var(--orange-ink);
+  outline-offset: 2px;
 }
 .skip-link {
   position: absolute;
@@ -84,10 +83,14 @@ code {
   backdrop-filter: saturate(1.35) blur(12px);
   -webkit-backdrop-filter: saturate(1.35) blur(12px);
 }
-.header-inner {
-  max-width: 1180px;
+.header-inner,
+.site-footer {
+  max-width: 1480px;
   margin: 0 auto;
-  padding: 10px 24px;
+  padding-inline: 24px;
+}
+.header-inner {
+  padding-block: 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -109,7 +112,7 @@ code {
   height: 36px;
   flex: none;
   border-radius: 10px;
-  background: var(--orange);
+  background: #b84d00;
   color: #fff;
   font-size: 16px;
   font-weight: 700;
@@ -144,6 +147,7 @@ code {
 .site-nav a {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   min-height: 32px;
   padding: 5px 11px;
   border: 1px solid transparent;
@@ -164,8 +168,15 @@ code {
   background: var(--teal-soft);
   color: var(--teal-ink);
 }
+.ext { font-size: 11px; }
 
 /* Article layout */
+#main-content,
+h1,
+h2,
+h3 {
+  scroll-margin-top: 76px;
+}
 .docs-main {
   max-width: 1120px;
   margin: 0 auto;
@@ -188,7 +199,6 @@ code {
   font-weight: 700;
   letter-spacing: -.022em;
   text-wrap: balance;
-  scroll-margin-top: 86px;
 }
 .docs-article h1 {
   margin: 0 0 20px;
@@ -246,10 +256,6 @@ code {
   box-shadow: var(--shadow);
   -webkit-overflow-scrolling: touch;
 }
-.table-scroll:focus-visible {
-  outline: 3px solid rgba(27, 158, 119, .45);
-  outline-offset: 3px;
-}
 table {
   width: 100%;
   min-width: 720px;
@@ -289,9 +295,7 @@ td strong { color: var(--ink); }
 
 /* Footer */
 .site-footer {
-  max-width: 1120px;
-  margin: 0 auto;
-  padding: 0 24px 34px;
+  padding-bottom: 34px;
   color: var(--muted);
   font-size: 13px;
 }
@@ -318,15 +322,21 @@ td strong { color: var(--ink); }
 }
 .footer-nav a,
 .footer-cite a { font-weight: 500; }
+.footer-nav a[aria-current="page"] { font-weight: 700; }
 .footer-cite {
   margin: 8px 0 0;
   font-size: 12.5px;
 }
 
 @media (max-width: 720px) {
+  /* Navigation can wrap to two rows on narrow screens. */
+  html { scroll-padding-top: 24px; }
+  .header-inner,
+  .site-footer {
+    padding-inline: 14px;
+  }
   .header-inner {
     align-items: flex-start;
-    padding: 10px 14px;
   }
   .tagline { display: none; }
   .site-nav {
@@ -352,10 +362,6 @@ td strong { color: var(--ink); }
   table {
     min-width: 660px;
     font-size: 13px;
-  }
-  .site-footer {
-    padding-right: 14px;
-    padding-left: 14px;
   }
 }
 

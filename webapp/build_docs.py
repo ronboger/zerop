@@ -52,15 +52,17 @@ PAGES = [
         "title": "Validation benchmarks — 0p",
         "headline": "How 0p was evaluated",
         "description": (
-            "Benchmark conditions and results for 0p search speed, distant structural-match "
-            "sensitivity, and residue-alignment accuracy on SCOPe40, CATH S40, HOMSTRAD, "
-            "MALIDUP, and MALISAM."
+            "Benchmarks for 0p search speed, distant fold sensitivity, and residue alignment "
+            "accuracy on SCOPe40, CATH S40, HOMSTRAD, MALIDUP, and MALISAM."
         ),
         "breadcrumb": [("Guide", "/docs/"), ("Validation", "/docs/validation/")],
     },
 ]
 
-FORBIDDEN_TERMS = ("foldseek", "3di", "dali", "reseek", "gtalign", "tm-align", "mmseqs", "gpu")
+FORBIDDEN_TERMS = (
+    "cα protein structure search", "foldseek", "3di", "dali", "reseek",
+    "gtalign", "tm-align", "mmseqs", "gpu",
+)
 INLINE_TOKEN_RE = re.compile(
     r"(`[^`]+`|\[[^\]]+\]\((?:https?://|/)[^)\s]+\)|\*\*[^*]+\*\*)"
 )
@@ -338,18 +340,8 @@ def page_json_ld(page):
                     "name": "0p",
                     "url": BASE_URL + "/",
                 },
-                "about": {
-                    "@type": "SoftwareApplication",
-                    "name": "0p Protein Structure Search",
-                    "applicationCategory": "ScienceApplication",
-                    "url": BASE_URL + "/",
-                },
-                "citation": {
-                    "@type": "ScholarlyArticle",
-                    "headline": "A zero-parameter biophysical model outperforms learned protein structural alignments",
-                    "sameAs": PAPER_URL,
-                    "author": author,
-                },
+                "about": {"@id": BASE_URL + "/#app"},
+                "citation": {"@id": BASE_URL + "/#paper"},
             },
             {
                 "@type": "BreadcrumbList",
@@ -361,19 +353,27 @@ def page_json_ld(page):
     return json.dumps(data, ensure_ascii=False, indent=2).replace("</", "<\\/")
 
 
-def nav_html(active_key):
+def nav_html(active_key, *, footer=False):
     entries = [
         ("/", "Search", "search"),
-        ("/docs/", "Guide", "guide"),
+        ("/docs/", "Docs", "guide"),
         ("/docs/validation/", "Validation", "validation"),
+    ]
+    if footer:
+        entries.append(("/#whats-new", "What's new", "whats-new"))
+    entries.extend([
         (PAPER_URL, "Paper", "paper"),
         (GITHUB_URL, "GitHub", "github"),
-    ]
+    ])
     rendered = []
     for href, label, key in entries:
         current = ' aria-current="page"' if key == active_key else ""
-        rendered.append('<a href="%s"%s>%s</a>' % (html.escape(href, quote=True), current, label))
-    return "\n        ".join(rendered)
+        external = ""
+        if href.startswith("https://"):
+            external = ' target="_blank" rel="noopener"'
+            label += ' <span class="ext" aria-hidden="true">↗</span>'
+        rendered.append('<a href="%s"%s%s>%s</a>' % (html.escape(href, quote=True), current, external, label))
+    return "\n      ".join(rendered)
 
 
 def render_page(page, article_html):
@@ -383,7 +383,11 @@ def render_page(page, article_html):
     description_attr = html.escape(page["description"], quote=True)
     json_ld = page_json_ld(page)
     nav = nav_html(page["nav"])
-    image_alt = "0p zero-parameter protein structure search and 3D alignment"
+    footer_nav = nav_html(page["nav"], footer=True)
+    image_alt = (
+        "0p (zerop) protein structure search and 3D alignment across "
+        "5M+ AlphaFold, ESM, BFVD, PDB, CATH, and SCOPe structures"
+    )
 
     return """<!doctype html>
 <html lang="en">
@@ -415,6 +419,7 @@ def render_page(page, article_html):
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
+<link rel="describedby" href="/llms.txt" type="text/plain">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="{font_url}" rel="stylesheet">
@@ -431,11 +436,11 @@ def render_page(page, article_html):
       <span class="mark">0p</span>
       <span class="brand-text">
         <span class="wordmark">0p</span>
-        <span class="tagline">Cα protein structure search</span>
+        <span class="tagline">Protein structure search</span>
       </span>
     </a>
     <nav class="site-nav" aria-label="Documentation navigation">
-        {nav}
+      {nav}
     </nav>
   </div>
 </header>
@@ -446,13 +451,9 @@ def render_page(page, article_html):
 </main>
 <footer class="site-footer">
   <div class="footer-inner">
-    <span class="footer-brand"><strong>0p</strong> · Cα protein structure search</span>
+    <span class="footer-brand"><strong>0p</strong> · Protein structure search</span>
     <nav class="footer-nav" aria-label="Footer navigation">
-      <a href="/">Search</a>
-      <a href="/docs/">Guide</a>
-      <a href="/docs/validation/">Validation</a>
-      <a href="{paper_url}">Paper</a>
-      <a href="{github_url}">GitHub</a>
+      {footer_nav}
     </nav>
   </div>
   <p class="footer-cite">Cite: Boger &amp; Doudna, <a href="{paper_url}"><i>bioRxiv</i> 2026</a> · Databases: <a href="{zenodo_url}">Zenodo</a></p>
@@ -469,9 +470,9 @@ def render_page(page, article_html):
         font_url=FONT_URL,
         json_ld=json_ld,
         nav=nav,
+        footer_nav=footer_nav,
         article_html=article_html,
         paper_url=PAPER_URL,
-        github_url=GITHUB_URL,
         zenodo_url=ZENODO_URL,
     )
 
@@ -531,9 +532,8 @@ code {
 }
 
 :focus-visible {
-  outline: 3px solid rgba(217, 95, 2, .52);
-  outline-offset: 3px;
-  border-radius: 6px;
+  outline: 2px solid var(--orange-ink);
+  outline-offset: 2px;
 }
 .skip-link {
   position: absolute;
@@ -563,10 +563,14 @@ code {
   backdrop-filter: saturate(1.35) blur(12px);
   -webkit-backdrop-filter: saturate(1.35) blur(12px);
 }
-.header-inner {
-  max-width: 1180px;
+.header-inner,
+.site-footer {
+  max-width: 1480px;
   margin: 0 auto;
-  padding: 10px 24px;
+  padding-inline: 24px;
+}
+.header-inner {
+  padding-block: 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -588,7 +592,7 @@ code {
   height: 36px;
   flex: none;
   border-radius: 10px;
-  background: var(--orange);
+  background: #b84d00;
   color: #fff;
   font-size: 16px;
   font-weight: 700;
@@ -623,6 +627,7 @@ code {
 .site-nav a {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   min-height: 32px;
   padding: 5px 11px;
   border: 1px solid transparent;
@@ -643,8 +648,15 @@ code {
   background: var(--teal-soft);
   color: var(--teal-ink);
 }
+.ext { font-size: 11px; }
 
 /* Article layout */
+#main-content,
+h1,
+h2,
+h3 {
+  scroll-margin-top: 76px;
+}
 .docs-main {
   max-width: 1120px;
   margin: 0 auto;
@@ -667,7 +679,6 @@ code {
   font-weight: 700;
   letter-spacing: -.022em;
   text-wrap: balance;
-  scroll-margin-top: 86px;
 }
 .docs-article h1 {
   margin: 0 0 20px;
@@ -725,10 +736,6 @@ code {
   box-shadow: var(--shadow);
   -webkit-overflow-scrolling: touch;
 }
-.table-scroll:focus-visible {
-  outline: 3px solid rgba(27, 158, 119, .45);
-  outline-offset: 3px;
-}
 table {
   width: 100%;
   min-width: 720px;
@@ -768,9 +775,7 @@ td strong { color: var(--ink); }
 
 /* Footer */
 .site-footer {
-  max-width: 1120px;
-  margin: 0 auto;
-  padding: 0 24px 34px;
+  padding-bottom: 34px;
   color: var(--muted);
   font-size: 13px;
 }
@@ -797,15 +802,21 @@ td strong { color: var(--ink); }
 }
 .footer-nav a,
 .footer-cite a { font-weight: 500; }
+.footer-nav a[aria-current="page"] { font-weight: 700; }
 .footer-cite {
   margin: 8px 0 0;
   font-size: 12.5px;
 }
 
 @media (max-width: 720px) {
+  /* Navigation can wrap to two rows on narrow screens. */
+  html { scroll-padding-top: 24px; }
+  .header-inner,
+  .site-footer {
+    padding-inline: 14px;
+  }
   .header-inner {
     align-items: flex-start;
-    padding: 10px 14px;
   }
   .tagline { display: none; }
   .site-nav {
@@ -831,10 +842,6 @@ td strong { color: var(--ink); }
   table {
     min-width: 660px;
     font-size: 13px;
-  }
-  .site-footer {
-    padding-right: 14px;
-    padding-left: 14px;
   }
 }
 
@@ -914,7 +921,8 @@ def static_file_exists(href):
 
 
 def validate_local_href(href, html_path, ids_by_prefix, errors):
-    allowed_exact = {"/", "/docs/", "/docs/validation/", "/docs/guide.css"}
+    # The homepage handles its dialog fragment and the server renders /llms.txt.
+    allowed_exact = {"/", "/#whats-new", "/docs/", "/docs/validation/", "/docs/guide.css", "/llms.txt"}
     if href in allowed_exact:
         return
 

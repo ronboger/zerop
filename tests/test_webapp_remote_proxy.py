@@ -1469,7 +1469,7 @@ def test_index_svgs_have_explicit_size():
     for tag in tags:
         assert _re.search(r'\swidth="\d+"', tag) and _re.search(r'\sheight="\d+"', tag), tag
     # Conformal FNR control, Min P(Fold) filter and 3D legend toggles are present
-    assert "FNR ≤ 0.10 (90% recall)" in html and "FNR ≤ 0.20 (80% recall)" in html and "Conformal FNR" in html
+    assert "FNR ≤ 0.10 (~90% recall)" in html and "FNR ≤ 0.20 (~80% recall)" in html and "Conformal FNR" in html
     assert 'id="pmin-seg"' in html and "Min P(Fold)" in html and "borderline-divider" not in html
     assert 'id="fs-view"' in html and 'id="png-view"' in html
     assert 'id="lg-q-btn"' in html and 'id="lg-t-btn"' in html and html.count('aria-pressed="true"') >= 2
@@ -1687,7 +1687,7 @@ def test_seo_routes_head_and_headers(mini_db, monkeypatch, tmp_path):
         "/docs/validation/": ("text/html", "no-cache"),
         "/docs/guide.css": ("text/css", "no-cache"),
     }
-    responses = {}
+    responses = {"/": r_root}
     for path, (media_type, cache_control) in public_resources.items():
         get, head = c.get(path), c.head(path)
         for response in (get, head):
@@ -1698,8 +1698,22 @@ def test_seo_routes_head_and_headers(mini_db, monkeypatch, tmp_path):
             assert response.headers["referrer-policy"] == "strict-origin-when-cross-origin", path
             assert "x-robots-tag" not in response.headers, path
             assert int(response.headers["content-length"]) == len(get.content), path
+            assert response.headers["etag"] == get.headers["etag"], path
         assert get.content and head.content == b"", path
         responses[path] = get
+
+    assert h_root.headers["etag"] == r_root.headers["etag"]
+    for path, response in responses.items():
+        etag = f'"{hashlib.sha256(response.content).hexdigest()[:8]}"'
+        assert response.headers["etag"] == etag, path
+        cached_get = c.get(path, headers={"If-None-Match": etag})
+        cached_head = c.head(path, headers={"If-None-Match": f'"stale", W/{etag}'})
+        for cached in (cached_get, cached_head):
+            assert cached.status_code == 304 and cached.content == b"", path
+            assert cached.headers["etag"] == etag, path
+            assert cached.headers["cache-control"] == response.headers["cache-control"], path
+        stale = c.get(path, headers={"If-None-Match": '"stale"'})
+        assert stale.status_code == 200 and stale.content == response.content, path
 
     robots = responses["/robots.txt"].text.splitlines()
     assert {"Allow: /", "Disallow: /api/", "Disallow: /healthz", f"Sitemap: {public_url}/sitemap.xml"} <= set(robots)
@@ -1717,8 +1731,9 @@ def test_seo_routes_head_and_headers(mini_db, monkeypatch, tmp_path):
     ]
 
     llms = responses["/llms.txt"].text
-    for path in ("/", "/docs/", "/docs/validation/", "/llms-full.txt"):
-        assert f"]({public_url}{path})" in llms
+    for path in ("/", "/docs/", "/docs/#databases", "/docs/validation/", "/llms-full.txt"):
+        assert f"]({public_url}{path}): " in llms
+    assert "pairwise" in llms
     assert DEFAULT_PUBLIC_URL not in llms
     for database in (
         "AFDB-Clusters: 2,026,453",
@@ -1791,10 +1806,19 @@ def test_seo_routes_head_and_headers(mini_db, monkeypatch, tmp_path):
 
     redirects = {
         "/static/index.html": "/",
+        "/static/index.html?q=a%2Fb&q=c+d": "/?q=a%2Fb&q=c+d",
         "/docs": "/docs/",
+        "/docs?utm=1": "/docs/?utm=1",
         "/docs/validation": "/docs/validation/",
+        "/docs/validation?a=b": "/docs/validation/?a=b",
         "/static/docs/index.html": "/docs/",
+        "/static/docs/index.html?utm=1": "/docs/?utm=1",
         "/static/docs/validation/index.html": "/docs/validation/",
+        "/static/docs/validation/index.html?a=b": "/docs/validation/?a=b",
+        "/static/llms-full.txt": "/llms-full.txt",
+        "/static/docs/guide.css?v=abc": "/docs/guide.css?v=abc",
+        "/static/og-image.png?v=123": "/og-image.png?v=123",
+        "/static/site.webmanifest": "/site.webmanifest",
     }
     for method in (c.get, c.head):
         for source, target in redirects.items():
@@ -1806,8 +1830,10 @@ def test_seo_routes_head_and_headers(mini_db, monkeypatch, tmp_path):
     # Conditional ETag returns 304 on root assets
     assert c.get("/og-image.png", headers={"If-None-Match": og_etag}).status_code == 304
 
-    # Host-only origin validation rejects path/query overrides
+    # Host-only origin validation rejects paths and invalid ports
     assert normalize_public_url("https://example.org/subpath") == DEFAULT_PUBLIC_URL
+    assert normalize_public_url("https://example.org:99999") == DEFAULT_PUBLIC_URL
+    assert normalize_public_url("https://example.org:0") == DEFAULT_PUBLIC_URL
     assert normalize_public_url("https://example.org:8443/") == "https://example.org:8443"
 
 

@@ -1,35 +1,35 @@
 # Protein structure search and alignment
 
-[0p (zerop)](https://0psearch.com/) is a free, open-source tool for ultrafast, sensitive protein structure search and accurate 3D alignments. Search in the browser across 5M+ structures or run the [command-line software](https://github.com/ronboger/zerop#readme) locally.
+[0p (zerop)](https://0psearch.com/) is a free, open-source tool for ultrafast, sensitive protein structure search and accurate 3D alignments. Search in the browser across 5M+ structures or run the [command-line software](https://github.com/ronboger/zerop#quick-start) locally.
 
 ## How to search or align a structure {#start}
 
 Open [0p search](https://0psearch.com/) and use the **Database search** tab. The input accepts:
 
 - A **PDB ID**, with an optional chain, such as `5XWY` or `6E9E:A`.
-- An **AlphaFold / UniProt accession**, such as `A0A7C5SD50` or `P02185`.
+- An **AlphaFold / UniProt accession**, such as `A0A7C5SD50` or `P02185`, or an AlphaFold model ID such as `AF-P02185-F1` or `AF-P02185-F1-model_v4`. 0p accepts model version suffixes and uses the current EBI AlphaFold DB prediction API to resolve the model.
 - An **RCSB PDB or AlphaFold DB link**.
 
-To search a structure on your computer, choose **Upload file** in the input panel and drop or select a `.pdb`, `.cif`, `.mmcif`, or `.ent` file. Files compressed with `.gz` are accepted, up to 20 MB. When an uploaded structure contains several chains, 0p shows a chain menu so you can pick the chain to search.
+To search a structure on your computer, choose **Upload file** in the input panel and drop or select a `.pdb`, `.cif`, `.mmcif`, or `.ent` file. The upload limit is **20 MB**, including the uncompressed size of `.gz` files. Each query chain must have **5 to 2,500 residues**. For structures with multiple protein chains, 0p selects the **longest protein chain** by default. If several chains tie, it selects the first in file order. Use the chain menu to switch chains.
 
-Choose one of the six databases and a recall setting. **FNR ≤ 0.10** targets 90% expected fold recall (topology recall on CATH S40) and admits more candidates. **FNR ≤ 0.20** targets 80% expected recall and usually gives a tighter hit list. Then click **Search**.
+Choose one of the six databases and a recall setting. **FNR ≤ 0.10** is the nominal 90% recall target and admits more candidates. **FNR ≤ 0.20** is the nominal 80% target and usually gives a shorter hit list. Then click **Search**.
 
-The built-in examples are a quick way to inspect the interface. The five search presets are **LbuCas13a**, **Cas13an13**, **EsCas13d**, **dCas9**, and **Myoglobin**. Each one loads a real PDB ID or AlphaFold accession directly into the input box; it does not run until you choose the settings and press **Search**.
+The built-in examples are a quick way to inspect the interface. The five search presets are **LbuCas13a**, **Cas13an13**, **EsCas13d**, **dCas9**, and **Myoglobin**. Each one loads a real PDB ID or AlphaFold accession directly into the input box. Choose the settings and press **Search** to run it.
 
-Use the **Align two structures** tab to compare any two structures pairwise. Each side can be a PDB ID, an AlphaFold accession, or an uploaded file. The three pairwise examples, **LbuCas13a vs Cas13an13**, **Cas13an13 vs EsCas13d**, and **Myoglobin vs hemoglobin α**, load both inputs directly. Press **Align** to compare them, then inspect the 3D superposition and the residue-by-residue pairing.
+Use the **Align two structures** tab to compare any two protein chains pairwise (each 5 to 2,500 residues). Each side can be a PDB ID, an AlphaFold accession, or an uploaded file. The three pairwise examples, **LbuCas13a vs Cas13an13**, **Cas13an13 vs EsCas13d**, and **Myoglobin vs hemoglobin α**, load both inputs directly. Press **Align** to compare them, then inspect the 3D superposition and the residue-by-residue pairing.
 
 ## Which database should I choose? {#databases}
 
 Start with the biological question. Large predicted collections give the widest coverage. PDB50 contains experimentally determined chains. SCOPe40 and CATH S40 are smaller domain classifications with native calibration.
 
-| Database | Size | Contents | Best use |
+| Database | Size | Contents | Typical use |
 |---|---:|---|---|
-| **AFDB-Clusters** | 2,026,453 structures | AlphaFold DB cluster representatives (pLDDT-weighted, SCOPe40-transferred probabilities). | Best default for finding distant homologs across predicted proteomes. |
-| **ESM-Clusters** | 1,583,999 structures | AFESM metagenomic-only structural clusters from ESMAtlas30 (pTM/pLDDT ≥ 0.7, with biome & CATH annotations, CC-BY 4.0). | Best for uncultured microbial and environmental dark matter. |
-| **BFVD30** | 1,291,880 structures | BFVD v3 viral protein structures clustered at 30% sequence identity (from 5.78M models, CC-BY 4.0). | Best for viral and phage protein discovery. |
-| **PDB50** | 76,080 structures | Experimentally determined RCSB PDB chains clustered at 50% sequence identity (80% coverage, from 1.54M chains). | Best for finding experimentally solved structures with curated annotations and ligands. |
-| **CATH S40** | 30,744 domains | Non-redundant CATH domains (native CATH calibration). | Best for domain-level Topology and Homology classification. |
-| **SCOPe40** | 11,202 domains | SCOPe 2.01 40% sequence-identity domains (native SCOPe40 calibration). | Best for fast fold and superfamily classification. |
+| **AFDB-Clusters** | 2,026,453 structures | AlphaFold DB cluster representatives (pLDDT-weighted, SCOPe40-transferred probabilities). | Find distant homologs across predicted proteomes. |
+| **ESM-Clusters** | 1,583,999 structures | AFESM metagenomic-only structural clusters from ESMAtlas30 (pTM/pLDDT ≥ 0.7, with biome & CATH annotations, CC-BY 4.0). | Find structural relatives of proteins from environmental samples and uncultured microbes. |
+| **BFVD30** | 1,291,880 structures | BFVD v3 viral protein structures clustered at 30% sequence identity (from 5.78M models, CC-BY 4.0). | Find structural matches for viral and phage proteins. |
+| **PDB50** | 76,080 structures | Experimentally determined RCSB PDB chains clustered at 50% sequence identity (80% coverage, from 1.54M chains). | Find experimental structures and inspect their annotations and ligands. |
+| **CATH S40** | 30,744 domains | Non-redundant CATH domains (native CATH calibration). | Assign CATH topology and homologous superfamily. |
+| **SCOPe40** | 11,202 domains | SCOPe 2.01 40% sequence-identity domains (native SCOPe40 calibration). | Assign SCOPe fold and superfamily. |
 
 - For an unknown predicted protein, start with **AFDB-Clusters**. Choose **PDB50** when you need experimentally solved structures and their annotations.
 - For a phage or viral query, choose **BFVD30**. For a metagenomic protein or a possibly novel environmental fold, choose **ESM-Clusters**.
@@ -43,19 +43,21 @@ The hit list ranks structures that resemble your query. The most useful evidence
 
 ### Calibrated probabilities
 
-For SCOPe40, PDB50, and the large predicted databases, the columns are **P(Fold)** and **P(Superfam)**. On CATH S40, the corresponding columns are **P(Topology)** and **P(Homology)**. These are simplified Venn–Abers calibrated probability estimates, shown with uncertainty intervals, that the hit shares the same structural fold or topology, or the same superfamily or homologous family. Probabilities on PDB50, AFDB-Clusters, ESM-Clusters, and BFVD30 are transferred from the SCOPe40 calibration.
+For SCOPe40, PDB50, and the large predicted databases, the columns are **P(Fold)** and **P(Superfam)**. On CATH S40, the corresponding columns are **P(Topology)** and **P(Homology)**. These simplified Venn–Abers estimates describe how likely the hit is to share the query's fold, topology, or superfamily at the corresponding classification level. The hit details panel shows Venn–Abers uncertainty intervals as `[lo–hi%]` when available. Probabilities on PDB50, AFDB-Clusters, ESM-Clusters, and BFVD30 are transferred from the SCOPe40 calibration.
 
-Use the **Min P(Fold)** filter (**Min P(Topology)** on CATH S40) to hide lower-probability rows and focus on high-confidence hits. The filter changes the display; it does not change the underlying alignment.
+The hit list shows up to **200 rows**. Among hits that pass the Stage-1 recall cutoff, those with a calibrated **P(Fold)** or **P(Topology)** of **50% or higher** appear first. If fewer than 50 passing hits reach that threshold, passing hits below it fill the list up to 50 rows. If no candidates pass the cutoff, 0p shows up to 50 nearest Stage-1 candidates and marks them with `†` to indicate they fall outside the recall cutoff.
+
+Use the **Min P(Fold)** filter (**Min P(Topology)** on CATH S40) to hide lower-probability rows while keeping the same alignments.
 
 ### Conformal recall control
 
-Instead of an arbitrary fixed top-N cutoff, Stage 1 admits candidates above a fold-disjoint calibrated cutoff chosen so the expected false-negative rate is at most **0.10** or **0.20**. In plain terms, FNR ≤ 0.10 targets 90% expected fold recall (topology recall on CATH S40); FNR ≤ 0.20 targets 80% expected recall with a tighter hit list. Switching between the two settings re-filters the results immediately in the browser.
+The Stage-1 settings **FNR ≤ 0.10** and **FNR ≤ 0.20** are nominal targets for 90% and 80% expected recall, respectively. They target fold recall on SCOPe40 and topology recall on CATH S40 across exchangeable clusters. 0p transfers the SCOPe40 cutoffs to PDB50 and the large predicted databases.
 
-When few or no candidates pass the recall filter, the absence of hits is itself useful evidence. It can mean that the database does not contain a close structural relative, although it cannot prove that none exists anywhere.
+Switching between the two settings re-filters results immediately in the browser whenever the server returns both hit lists. Otherwise, 0p reruns the search.
 
 ### What the columns mean
 
-- **0p score**: the structural alignment score after 3D superposition rescoring. Higher values mean stronger overall agreement, and hits are ranked by this score.
+- The **0p score** measures overall structural agreement after 3D superposition rescoring. By default, 0p ranks hits within each group by this score, highest first.
 - **TM-score**: global structural similarity from 0 to 1, normalized by query length. A TM-score above 0.5 generally indicates the same fold.
 - **lDDT**: local distance agreement from 0 to 1. Higher values mean corresponding local atomic distances agree more closely.
 - **Seq. id**: the percentage of aligned residue pairs with the same amino acid. Low sequence identity does not rule out a strong structural relationship.
@@ -81,25 +83,27 @@ For each residue, 0p reflects the midpoint of its two adjacent Cα atoms through
 
 ### Two-stage search
 
-A fast Stage-1 prefilter screens the database without running a full alignment on every entry. Stage 2 runs continuous Smith–Waterman alignment on the shortlisted candidates, followed by 3D superposition rescoring. In the default pure-MIT engine, the 3D rescore is `sqrt(lrLDDT × TM_ms)`. This division of labor makes large-database search fast while preserving detailed local alignments for the plausible hits.
+Stage 1 screens local domain databases with whole-chain 512D pooling and large remote databases with fast index-backed screening. Stage 2 runs continuous Smith–Waterman alignment on shortlisted candidates. After 3D superposition, the default pure-MIT engine rescales the Smith–Waterman score as `SW × sqrt(TM_ms × lrLDDT)`.
 
 ### Confidence weighting for predicted structures
 
-On predicted databases (AFDB-Clusters, ESM-Clusters, and BFVD30) and for AlphaFold or ModelCIF queries, residues are continuously weighted by pLDDT. The weight rises linearly from pLDDT 50 to 80. This down-weights low-confidence disordered regions instead of treating every predicted position as equally reliable.
+0p applies continuous pLDDT weighting for predicted databases (AFDB-Clusters, ESM-Clusters, and BFVD30) and for predicted queries with pLDDT in the B-factor field or ModelCIF metadata. The weight rises linearly from pLDDT 50 to 80, reducing the influence of low-confidence residues. In local searches, any pLDDT weighting applies during alignment. Whole-chain prefiltering uses unweighted descriptors.
 
 The name "zero-parameter" refers to the structural model. It uses geometry without learning weights from training structures. Search settings still matter, and some configurations also use amino acid sequence information.
 
 ## Data privacy for unpublished structures {#privacy}
 
-Uploaded `.pdb` / `.cif` files are processed in memory and in temporary files that are deleted by the end of the request. We never retain uploaded coordinates or sequences in persistent storage, log them, or use them to train models.
+0p processes uploads in memory and deletes any temporary files by the end of the request. We never persist or log uploaded coordinates or sequences, cache uploads or their results on our servers, or use uploads for training.
 
-Results for uploaded files are not cached on our servers. Switching the FNR target re-filters results locally in your browser. For remote large-database searches (AFDB-Clusters, ESM-Clusters, and BFVD30) with an upload, the parsed query chain is sent over HTTPS to the remote search backend and discarded when the search completes. Searches by public PDB or AlphaFold ID can reuse results from volatile server RAM for up to 24 hours. The remote search cache has a default 128 MB compressed cap and is cleared on restart or when the backend reports a database update.
+For upload searches against AFDB-Clusters, ESM-Clusters, or BFVD30, 0p sends the parsed query chain to the remote search backend over HTTPS with `no_cache` requested. The backend discards the chain when the search completes.
 
-Aggregate, cookie-free counters monitor server health. Query IDs, sequences, and coordinates are never tracked. For strict offline privacy on confidential unpublished structures, [run 0p locally](https://github.com/ronboger/zerop).
+Searches by public PDB or AlphaFold ID can reuse results from volatile RAM caches for up to 1 hour on local databases and up to 24 hours on remote databases. Each remote database has a default 128 MB cap on compressed search results. Caches clear on restart or database updates.
+
+Aggregate, cookie-free counters monitor server health. Query IDs, sequences, and coordinates are never tracked. For offline use with confidential structures, [run 0p locally](https://github.com/ronboger/zerop#quick-start).
 
 ## Benchmarks, code, databases, and paper {#resources}
 
 - [Validation results](https://0psearch.com/docs/validation/): benchmark conditions, retrieval sensitivity, and residue-alignment accuracy.
-- [Source code and command-line software](https://github.com/ronboger/zerop): installation, local search, and alignment documentation.
+- [Source code and command-line quick start](https://github.com/ronboger/zerop#quick-start) for installation, local search, and alignment.
 - [Prebuilt databases on Zenodo](https://doi.org/10.5281/zenodo.25293491): compact searchable database files.
 - [Boger and Doudna bioRxiv preprint](https://doi.org/10.64898/2026.12.03.771265): methods, experiments, and benchmark details.

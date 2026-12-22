@@ -188,12 +188,27 @@ def normalize_public_url(raw: str | None) -> str:
     parsed = urllib.parse.urlparse(val)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         return DEFAULT_PUBLIC_URL
+    try:
+        port = parsed.port
+    except ValueError:
+        return DEFAULT_PUBLIC_URL
+    if port is not None and not 1 <= port <= 65535:
+        return DEFAULT_PUBLIC_URL
     return val
+
+
+def _redirect_with_query(target: str, request: Request) -> RedirectResponse:
+    query = request.url.query
+    return RedirectResponse(f"{target}?{query}" if query else target, status_code=301)
+
+
+def _sha8(body: bytes) -> str:
+    return hashlib.sha256(body).hexdigest()[:8]
 
 
 def load_hashed_asset(path: Path, media_type: str) -> tuple[bytes, str, str]:
     body = path.read_bytes()
-    return body, media_type, hashlib.sha256(body).hexdigest()[:8]
+    return body, media_type, _sha8(body)
 
 
 def load_hashed_assets(static_dir: Path) -> dict[str, tuple[bytes, str, str]]:
@@ -310,24 +325,27 @@ def render_llms_txt(public_url: str = DEFAULT_PUBLIC_URL) -> bytes:
     base_url = normalize_public_url(public_url)
     return (
         "# 0p (zerop)\n\n"
-        "> Free, open-source protein structure search and 3D alignment from continuous C-alpha backbone geometry.\n\n"
+        "> Free, open-source protein structure search and 3D alignment. Search one of six databases "
+        "totaling over 5 million protein structures, or align two protein chains pairwise.\n\n"
+        "### Searchable databases\n\n"
+        "- AFDB-Clusters: 2,026,453 structures for finding distant homologs across predicted proteomes\n"
+        "- ESM-Clusters: 1,583,999 structures for exploring microbial and environmental metagenomes\n"
+        "- BFVD30: 1,291,880 structures for viral and phage protein discovery\n"
+        "- PDB50: 76,080 structures for finding experimentally solved chains and their annotations\n"
+        "- CATH S40: 30,744 domains for topology and homology classification\n"
+        "- SCOPe40: 11,202 domains for fold and superfamily classification\n\n"
         "## Resources\n\n"
-        f"- [Search]({base_url}/) — Interactive browser search across 5M+ protein structures and pairwise 3D alignment\n"
-        f"- [Search and alignment guide]({base_url}/docs/) — Which database to choose, supported inputs, "
-        "reading scores and probabilities, and data privacy\n"
-        f"- [Validation benchmarks]({base_url}/docs/validation/) — Search speed, remote fold sensitivity, "
+        f"- [Search]({base_url}/): Interactive browser search across 5M+ structures and pairwise 3D alignment\n"
+        f"- [Search and alignment guide]({base_url}/docs/): Supported inputs, reading scores and probabilities, "
+        "and upload privacy\n"
+        f"- [Database selection guide]({base_url}/docs/#databases): How to choose among AFDB-Clusters, "
+        "ESM-Clusters, BFVD30, PDB50, CATH S40, and SCOPe40\n"
+        f"- [Validation benchmarks]({base_url}/docs/validation/): Search speed, remote fold sensitivity, "
         "and curated residue alignment accuracy (bioRxiv v1)\n"
-        f"- [Full documentation text]({base_url}/llms-full.txt) — Complete plain-text guide and validation summary\n"
-        "- [Source code and CLI (MIT)](https://github.com/ronboger/zerop)\n"
+        f"- [Full documentation text]({base_url}/llms-full.txt): Complete plain-text guide and validation summary\n"
+        "- [Source code and CLI (MIT)](https://github.com/ronboger/zerop#readme): Installation and command-line usage\n"
         "- [Preprint (Boger & Doudna, bioRxiv v1, Dec 7, 2026)](https://doi.org/10.64898/2026.12.03.771265)\n"
-        "- [Prebuilt databases (Zenodo)](https://doi.org/10.5281/zenodo.25293491)\n\n"
-        "## Searchable databases\n\n"
-        "- AFDB-Clusters: 2,026,453 AlphaFold DB cluster representatives (pLDDT-weighted)\n"
-        "- ESM-Clusters: 1,583,999 AFESM metagenomic structures (pLDDT-weighted)\n"
-        "- BFVD30: 1,291,880 viral protein structures from BFVD v3 (pLDDT-weighted)\n"
-        "- PDB50: 76,080 RCSB PDB 50% sequence-identity representatives\n"
-        "- CATH S40: 30,744 non-redundant CATH domains\n"
-        "- SCOPe40: 11,202 SCOPe 2.01 domains\n"
+        "- [Prebuilt databases (Zenodo)](https://doi.org/10.5281/zenodo.25293491)\n"
     ).encode("utf-8")
 
 
@@ -1184,23 +1202,38 @@ def create_app(engine: FastZeroPEngine, static_dir: str | Path) -> FastAPI:
     static_dir = Path(static_dir)
 
     @app.api_route("/static/index.html", methods=["GET", "HEAD"])
-    def static_index_redirect():
-        return RedirectResponse("/", status_code=301)
+    def static_index_redirect(request: Request):
+        return _redirect_with_query("/", request)
 
     @app.api_route("/docs", methods=["GET", "HEAD"])
     @app.api_route("/static/docs/index.html", methods=["GET", "HEAD"])
-    def docs_redirect():
-        return RedirectResponse("/docs/", status_code=301)
+    def docs_redirect(request: Request):
+        return _redirect_with_query("/docs/", request)
 
     @app.api_route("/docs/validation", methods=["GET", "HEAD"])
     @app.api_route("/static/docs/validation/index.html", methods=["GET", "HEAD"])
-    def validation_redirect():
-        return RedirectResponse("/docs/validation/", status_code=301)
+    def validation_redirect(request: Request):
+        return _redirect_with_query("/docs/validation/", request)
+
+    @app.api_route("/static/docs/guide.css", methods=["GET", "HEAD"])
+    def static_docs_css_redirect(request: Request):
+        return _redirect_with_query("/docs/guide.css", request)
+
+    @app.api_route("/static/llms-full.txt", methods=["GET", "HEAD"])
+    def static_llms_full_redirect(request: Request):
+        return _redirect_with_query("/llms-full.txt", request)
+
+    @app.api_route("/static/site.webmanifest", methods=["GET", "HEAD"])
+    def static_manifest_redirect(request: Request):
+        return _redirect_with_query("/site.webmanifest", request)
+
+    @app.api_route("/static/og-image.png", methods=["GET", "HEAD"])
+    def static_og_image_redirect(request: Request):
+        return _redirect_with_query("/og-image.png", request)
 
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
-    # Content-hashed cache busting: index.html is never cached and points at style.css?v=<sha8> /
-    # app.js?v=<sha8>, so browsers keep each asset version forever and pick up a new one at once.
+    # Browsers revalidate index.html and cache each content-hashed style.css and app.js version.
     public_url = normalize_public_url(os.environ.get("ZEROP_PUBLIC_URL"))
     assets = load_hashed_assets(static_dir)
     root_assets = load_root_assets(static_dir)
@@ -1239,6 +1272,14 @@ def create_app(engine: FastZeroPEngine, static_dir: str | Path) -> FastAPI:
     llms_full_text = read_optional_text(static_dir / "llms-full.txt")
     llms_full_bytes = render_llms_full_txt(llms_full_text, public_url) if llms_full_text is not None else None
 
+    index_etag = _sha8(index_bytes)
+    robots_etag = _sha8(robots_bytes)
+    sitemap_etag = _sha8(sitemap_bytes)
+    llms_etag = _sha8(llms_bytes)
+    docs_etag = _sha8(docs_bytes) if docs_bytes is not None else None
+    validation_etag = _sha8(validation_bytes) if validation_bytes is not None else None
+    llms_full_etag = _sha8(llms_full_bytes) if llms_full_bytes is not None else None
+
     def _etag_matches(request: Request, sha8: str) -> bool:
         inm = request.headers.get("if-none-match", "")
         if not inm:
@@ -1250,10 +1291,20 @@ def create_app(engine: FastZeroPEngine, static_dir: str | Path) -> FastAPI:
                 return True
         return False
 
-    def bytes_response(request: Request, body: bytes | None, media_type: str, headers: dict[str, str]) -> Response:
+    def bytes_response(
+        request: Request,
+        body: bytes | None,
+        media_type: str,
+        headers: dict[str, str],
+        etag: str | None = None,
+    ) -> Response:
         if body is None:
             raise HTTPException(404, "Not Found")
         out_headers = dict(headers)
+        if etag is not None:
+            out_headers["ETag"] = f'"{etag}"'
+            if _etag_matches(request, etag):
+                return Response(status_code=304, headers=out_headers)
         out_headers["Content-Length"] = str(len(body))
         content = b"" if request.method == "HEAD" else body
         return Response(content, media_type=media_type, headers=out_headers)
@@ -1268,10 +1319,7 @@ def create_app(engine: FastZeroPEngine, static_dir: str | Path) -> FastAPI:
             raise HTTPException(404, "Not Found")
         body, media_type, sha8 = asset
         cache = IMMUTABLE_CACHE if request.query_params.get("v") == sha8 else unversioned_cache
-        hdrs = {"Cache-Control": cache, "ETag": f'"{sha8}"'}
-        if _etag_matches(request, sha8):
-            return Response(status_code=304, headers=hdrs)
-        return bytes_response(request, body, media_type, hdrs)
+        return bytes_response(request, body, media_type, {"Cache-Control": cache}, etag=sha8)
 
     @app.api_route("/style.css", methods=["GET", "HEAD"])
     def root_css(request: Request):
@@ -1295,35 +1343,47 @@ def create_app(engine: FastZeroPEngine, static_dir: str | Path) -> FastAPI:
 
     @app.api_route("/robots.txt", methods=["GET", "HEAD"])
     def robots_txt(request: Request):
-        return bytes_response(request, robots_bytes, "text/plain; charset=utf-8", {"Cache-Control": "public, max-age=86400"})
+        return bytes_response(
+            request, robots_bytes, "text/plain; charset=utf-8",
+            {"Cache-Control": "public, max-age=86400"}, etag=robots_etag,
+        )
 
     @app.api_route("/sitemap.xml", methods=["GET", "HEAD"])
     def sitemap_xml(request: Request):
-        return bytes_response(request, sitemap_bytes, "application/xml; charset=utf-8", {"Cache-Control": "public, max-age=86400"})
+        return bytes_response(
+            request, sitemap_bytes, "application/xml; charset=utf-8",
+            {"Cache-Control": "public, max-age=86400"}, etag=sitemap_etag,
+        )
 
     @app.api_route("/llms.txt", methods=["GET", "HEAD"])
     def llms_txt(request: Request):
-        return bytes_response(request, llms_bytes, "text/plain; charset=utf-8", {"Cache-Control": "public, max-age=86400"})
+        return bytes_response(
+            request, llms_bytes, "text/plain; charset=utf-8",
+            {"Cache-Control": "public, max-age=86400"}, etag=llms_etag,
+        )
 
     @app.api_route("/llms-full.txt", methods=["GET", "HEAD"])
     def llms_full_txt(request: Request):
         return bytes_response(
-            request, llms_full_bytes, "text/plain; charset=utf-8", {"Cache-Control": "public, max-age=86400"}
+            request, llms_full_bytes, "text/plain; charset=utf-8",
+            {"Cache-Control": "public, max-age=86400"}, etag=llms_full_etag,
         )
 
     @app.api_route("/docs/", methods=["GET", "HEAD"])
     def docs(request: Request):
-        return bytes_response(request, docs_bytes, "text/html; charset=utf-8", {"Cache-Control": "no-cache"})
+        return bytes_response(request, docs_bytes, "text/html; charset=utf-8", {"Cache-Control": "no-cache"}, etag=docs_etag)
 
     @app.api_route("/docs/validation/", methods=["GET", "HEAD"])
     def validation(request: Request):
-        return bytes_response(request, validation_bytes, "text/html; charset=utf-8", {"Cache-Control": "no-cache"})
+        return bytes_response(
+            request, validation_bytes, "text/html; charset=utf-8", {"Cache-Control": "no-cache"}, etag=validation_etag,
+        )
 
     @app.api_route("/", methods=["GET", "HEAD"])
     def index(request: Request):
         if request.method == "GET":
             stats.record_page_view(request.headers.get("referer"))
-        return bytes_response(request, index_bytes, "text/html; charset=utf-8", {"Cache-Control": "no-cache"})
+        return bytes_response(request, index_bytes, "text/html; charset=utf-8", {"Cache-Control": "no-cache"}, etag=index_etag)
 
     return app
 
