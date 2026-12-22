@@ -343,7 +343,7 @@ def render_llms_txt(public_url: str = DEFAULT_PUBLIC_URL) -> bytes:
         f"- [Validation benchmarks]({base_url}/docs/validation/): Search speed, remote fold sensitivity, "
         "and curated residue alignment accuracy (bioRxiv v1)\n"
         f"- [Full documentation text]({base_url}/llms-full.txt): Complete plain-text guide and validation summary\n"
-        "- [Source code and CLI (MIT)](https://github.com/ronboger/zerop#readme): Installation and command-line usage\n"
+        "- [Source code and CLI](https://github.com/ronboger/zerop#readme): Open-source installation and command-line usage\n"
         "- [Preprint (Boger & Doudna, bioRxiv v1, Dec 7, 2026)](https://doi.org/10.64898/2026.12.03.771265)\n"
         "- [Prebuilt databases (Zenodo)](https://doi.org/10.5281/zenodo.25293491)\n"
     ).encode("utf-8")

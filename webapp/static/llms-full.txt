@@ -83,7 +83,7 @@ For each residue, 0p reflects the midpoint of its two adjacent Cα atoms through
 
 ### Two-stage search
 
-Stage 1 screens SCOPe40, CATH S40, and PDB50 with whole-chain 512D pooling. It screens the large predicted databases (AFDB-Clusters, ESM-Clusters, and BFVD30) with fast index-backed screening. Stage 2 runs continuous Smith–Waterman alignment on shortlisted candidates. After 3D superposition, the default pure-MIT engine rescales the Smith–Waterman score as `SW × sqrt(TM_ms × lrLDDT)`.
+Stage 1 screens SCOPe40, CATH S40, and PDB50 with whole-chain 512D pooling. It screens the large predicted databases (AFDB-Clusters, ESM-Clusters, and BFVD30) with fast index-backed screening. Stage 2 runs continuous Smith–Waterman alignment on shortlisted candidates. After 3D superposition, the default engine rescales the Smith–Waterman score as `SW × sqrt(TM_ms × lrLDDT)`.
 
 ### Confidence weighting for predicted structures
 
