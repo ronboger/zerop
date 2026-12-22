@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Search and alignment guide — 0p</title>
+<meta name="description" content="Learn how to search 5M+ protein structures, choose the right 0p database, read calibrated hit probabilities, and inspect 3D alignments.">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<link rel="canonical" href="https://0psearch.com/docs/">
+<meta property="og:site_name" content="0p (zerop)">
+<meta property="og:title" content="Search and alignment guide — 0p">
+<meta property="og:description" content="Learn how to search 5M+ protein structures, choose the right 0p database, read calibrated hit probabilities, and inspect 3D alignments.">
+<meta property="og:type" content="article">
+<meta property="og:url" content="https://0psearch.com/docs/">
+<meta property="og:locale" content="en_US">
+<meta property="og:image" content="https://0psearch.com/og-image.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="0p zero-parameter protein structure search and 3D alignment">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Search and alignment guide — 0p">
+<meta name="twitter:description" content="Learn how to search 5M+ protein structures, choose the right 0p database, read calibrated hit probabilities, and inspect 3D alignments.">
+<meta name="twitter:image" content="https://0psearch.com/og-image.png">
+<meta name="twitter:image:alt" content="0p zero-parameter protein structure search and 3D alignment">
+<meta name="theme-color" content="#FAF8F4">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/docs/guide.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "TechArticle",
+      "@id": "https://0psearch.com/docs/#article",
+      "headline": "Protein structure search and alignment",
+      "name": "Search and alignment guide — 0p",
+      "description": "Learn how to search 5M+ protein structures, choose the right 0p database, read calibrated hit probabilities, and inspect 3D alignments.",
+      "url": "https://0psearch.com/docs/",
+      "inLanguage": "en",
+      "isAccessibleForFree": true,
+      "image": "https://0psearch.com/og-image.png",
+      "author": [
+        {
+          "@type": "Person",
+          "name": "Ron S. Boger"
+        },
+        {
+          "@type": "Person",
+          "name": "Jennifer A. Doudna"
+        }
+      ],
+      "publisher": {
+        "@type": "Organization",
+        "name": "0p",
+        "url": "https://0psearch.com/"
+      },
+      "isPartOf": {
+        "@type": "WebSite",
+        "@id": "https://0psearch.com/#website",
+        "name": "0p",
+        "url": "https://0psearch.com/"
+      },
+      "about": {
+        "@type": "SoftwareApplication",
+        "name": "0p Protein Structure Search",
+        "applicationCategory": "ScienceApplication",
+        "url": "https://0psearch.com/"
+      },
+      "citation": {
+        "@type": "ScholarlyArticle",
+        "headline": "A zero-parameter biophysical model outperforms learned protein structural alignments",
+        "sameAs": "https://doi.org/10.64898/2026.12.03.771265",
+        "author": [
+          {
+            "@type": "Person",
+            "name": "Ron S. Boger"
+          },
+          {
+            "@type": "Person",
+            "name": "Jennifer A. Doudna"
+          }
+        ]
+      }
+    },
+    {
+      "@type": "BreadcrumbList",
+      "@id": "https://0psearch.com/docs/#breadcrumb",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "0p",
+          "item": "https://0psearch.com/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Guide",
+          "item": "https://0psearch.com/docs/"
+        }
+      ]
+    }
+  ]
+}
+</script>
+</head>
+<body>
+<a class="skip-link" href="#main-content">Skip to content</a>
+<header class="site-header">
+  <div class="header-inner">
+    <a class="brand" href="/" aria-label="0p home">
+      <span class="mark">0p</span>
+      <span class="brand-text">
+        <span class="wordmark">0p</span>
+        <span class="tagline">Cα protein structure search</span>
+      </span>
+    </a>
+    <nav class="site-nav" aria-label="Documentation navigation">
+        <a href="/">Search</a>
+        <a href="/docs/" aria-current="page">Guide</a>
+        <a href="/docs/validation/">Validation</a>
+        <a href="https://doi.org/10.64898/2026.12.03.771265">Paper</a>
+        <a href="https://github.com/ronboger/zerop">GitHub</a>
+    </nav>
+  </div>
+</header>
+<main class="docs-main" id="main-content" tabindex="-1">
+  <article class="docs-article">
+<h1 id="protein-structure-search-and-alignment">Protein structure search and alignment</h1>
+<p><a href="https://0psearch.com/">0p (zerop)</a> is a free, open-source tool for ultrafast, sensitive protein structure search and accurate 3D alignments. Search in the browser across 5M+ structures or run the <a href="https://github.com/ronboger/zerop#readme">command-line software</a> locally.</p>
+<h2 id="start">How to search or align a structure</h2>
+<p>Open <a href="https://0psearch.com/">0p search</a> and use the <strong>Database search</strong> tab. The input accepts:</p>
+<ul><li>A <strong>PDB ID</strong>, with an optional chain, such as <code>5XWY</code> or <code>6E9E:A</code>.</li><li>An <strong>AlphaFold / UniProt accession</strong>, such as <code>A0A7C5SD50</code> or <code>P02185</code>.</li><li>An <strong>RCSB PDB or AlphaFold DB link</strong>.</li></ul>
+<p>To search a structure on your computer, choose <strong>Upload file</strong> in the input panel and drop or select a <code>.pdb</code>, <code>.cif</code>, <code>.mmcif</code>, or <code>.ent</code> file. Files compressed with <code>.gz</code> are accepted, up to 20 MB. When an uploaded structure contains several chains, 0p shows a chain menu so you can pick the chain to search.</p>
+<p>Choose one of the six databases and a recall setting. <strong>FNR ≤ 0.10</strong> targets 90% expected fold recall (topology recall on CATH S40) and admits more candidates. <strong>FNR ≤ 0.20</strong> targets 80% expected recall and usually gives a tighter hit list. Then click <strong>Search</strong>.</p>
+<p>The built-in examples are a quick way to inspect the interface. The five search presets are <strong>LbuCas13a</strong>, <strong>Cas13an13</strong>, <strong>EsCas13d</strong>, <strong>dCas9</strong>, and <strong>Myoglobin</strong>. Each one loads a real PDB ID or AlphaFold accession directly into the input box; it does not run until you choose the settings and press <strong>Search</strong>.</p>
+<p>Use the <strong>Align two structures</strong> tab to compare any two structures pairwise. Each side can be a PDB ID, an AlphaFold accession, or an uploaded file. The three pairwise examples, <strong>LbuCas13a vs Cas13an13</strong>, <strong>Cas13an13 vs EsCas13d</strong>, and <strong>Myoglobin vs hemoglobin α</strong>, load both inputs directly. Press <strong>Align</strong> to compare them, then inspect the 3D superposition and the residue-by-residue pairing.</p>
+<h2 id="databases">Which database should I choose?</h2>
+<p>Start with the biological question. Large predicted collections give the widest coverage. PDB50 contains experimentally determined chains. SCOPe40 and CATH S40 are smaller domain classifications with native calibration.</p>
+<div class="table-scroll" role="region" aria-label="Scrollable data table" tabindex="0"><table><thead><tr><th scope="col">Database</th><th scope="col" class="num">Size</th><th scope="col">Contents</th><th scope="col">Best use</th></tr></thead><tbody><tr><td><strong>AFDB-Clusters</strong></td><td class="num">2,026,453 structures</td><td>AlphaFold DB cluster representatives (pLDDT-weighted, SCOPe40-transferred probabilities).</td><td>Best default for finding distant homologs across predicted proteomes.</td></tr><tr><td><strong>ESM-Clusters</strong></td><td class="num">1,583,999 structures</td><td>AFESM metagenomic-only structural clusters from ESMAtlas30 (pTM/pLDDT ≥ 0.7, with biome &amp; CATH annotations, CC-BY 4.0).</td><td>Best for uncultured microbial and environmental dark matter.</td></tr><tr><td><strong>BFVD30</strong></td><td class="num">1,291,880 structures</td><td>BFVD v3 viral protein structures clustered at 30% sequence identity (from 5.78M models, CC-BY 4.0).</td><td>Best for viral and phage protein discovery.</td></tr><tr><td><strong>PDB50</strong></td><td class="num">76,080 structures</td><td>Experimentally determined RCSB PDB chains clustered at 50% sequence identity (80% coverage, from 1.54M chains).</td><td>Best for finding experimentally solved structures with curated annotations and ligands.</td></tr><tr><td><strong>CATH S40</strong></td><td class="num">30,744 domains</td><td>Non-redundant CATH domains (native CATH calibration).</td><td>Best for domain-level Topology and Homology classification.</td></tr><tr><td><strong>SCOPe40</strong></td><td class="num">11,202 domains</td><td>SCOPe 2.01 40% sequence-identity domains (native SCOPe40 calibration).</td><td>Best for fast fold and superfamily classification.</td></tr></tbody></table></div>
+<ul><li>For an unknown predicted protein, start with <strong>AFDB-Clusters</strong>. Choose <strong>PDB50</strong> when you need experimentally solved structures and their annotations.</li><li>For a phage or viral query, choose <strong>BFVD30</strong>. For a metagenomic protein or a possibly novel environmental fold, choose <strong>ESM-Clusters</strong>.</li><li>For fold or superfamily assignment, choose <strong>SCOPe40</strong>. Choose <strong>CATH S40</strong> when the CATH Topology and Homology levels are the classification you need.</li></ul>
+<p>You can search more than one database when the first answer is empty or difficult to interpret. A close hit in a small curated set and a distant hit in a large predicted set answer different questions.</p>
+<h2 id="results">How to read your results and 3D alignment</h2>
+<p>The hit list ranks structures that resemble your query. The most useful evidence is the combination of calibrated probability, structural similarity, alignment length, and the actual 3D superposition.</p>
+<h3 id="calibrated-probabilities">Calibrated probabilities</h3>
+<p>For SCOPe40, PDB50, and the large predicted databases, the columns are <strong>P(Fold)</strong> and <strong>P(Superfam)</strong>. On CATH S40, the corresponding columns are <strong>P(Topology)</strong> and <strong>P(Homology)</strong>. These are simplified Venn–Abers calibrated probability estimates, shown with uncertainty intervals, that the hit shares the same structural fold or topology, or the same superfamily or homologous family. Probabilities on PDB50, AFDB-Clusters, ESM-Clusters, and BFVD30 are transferred from the SCOPe40 calibration.</p>
+<p>Use the <strong>Min P(Fold)</strong> filter (<strong>Min P(Topology)</strong> on CATH S40) to hide lower-probability rows and focus on high-confidence hits. The filter changes the display; it does not change the underlying alignment.</p>
+<h3 id="conformal-recall-control">Conformal recall control</h3>
+<p>Instead of an arbitrary fixed top-N cutoff, Stage 1 admits candidates above a fold-disjoint calibrated cutoff chosen so the expected false-negative rate is at most <strong>0.10</strong> or <strong>0.20</strong>. In plain terms, FNR ≤ 0.10 targets 90% expected fold recall (topology recall on CATH S40); FNR ≤ 0.20 targets 80% expected recall with a tighter hit list. Switching between the two settings re-filters the results immediately in the browser.</p>
+<p>When few or no candidates pass the recall filter, the absence of hits is itself useful evidence. It can mean that the database does not contain a close structural relative, although it cannot prove that none exists anywhere.</p>
+<h3 id="what-the-columns-mean">What the columns mean</h3>
+<ul><li><strong>0p score</strong>: the structural alignment score after 3D superposition rescoring. Higher values mean stronger overall agreement, and hits are ranked by this score.</li><li><strong>TM-score</strong>: global structural similarity from 0 to 1, normalized by query length. A TM-score above 0.5 generally indicates the same fold.</li><li><strong>lDDT</strong>: local distance agreement from 0 to 1. Higher values mean corresponding local atomic distances agree more closely.</li><li><strong>Seq. id</strong>: the percentage of aligned residue pairs with the same amino acid. Low sequence identity does not rule out a strong structural relationship.</li><li><strong>Aligned</strong>: aligned residue pairs divided by hit length. A low value can mean a partial match, such as one conserved domain inside proteins with different surrounding structure.</li></ul>
+<p>Inspect both the scores and the aligned fraction. Two proteins can share a conserved domain even when the rest of their structures differ. A high score over a small region has a different biological meaning from a high score over most of both proteins.</p>
+<h3 id="3d-viewer-and-residue-alignment">3D viewer and residue alignment</h3>
+<p>Open a hit to inspect the superposed structures. Use <strong>Cartoon</strong> for secondary structure or <strong>Cα trace</strong> for the backbone path. <strong>Highlight aligned</strong> fades residues outside the alignment so you can focus on the paired region. You can download the superposed coordinates as a PDB file or the pairwise sequence alignment as FASTA.</p>
+<p>The residue alignment colors each pair by superposed Cα distance: <code>&lt;2 Å</code>, <code>2–4 Å</code>, <code>4–8 Å</code>, or <code>&gt;8 Å</code>. Short conserved motifs can appear as isolated tight blocks. Long aligned regions with mostly small distances usually indicate a more extensive structural correspondence.</p>
+<p>A close structural match can suggest a relationship even when sequences differ. Shape alone cannot establish a shared function or common ancestry.</p>
+<h2 id="how-it-works">How does 0p work?</h2>
+<p>0p converts local backbone geometry into numerical descriptors, uses those descriptors to find candidate structures, and then aligns the best candidates in detail. The model has no trained neural network weights and no discrete structural alphabet.</p>
+<h3 id="55d-local-c-alpha-geometry-zero-parameters">55D local Cα geometry, zero parameters</h3>
+<p>For each residue, 0p reflects the midpoint of its two adjacent Cα atoms through Cα_i. These centers select 4 nearby non-adjacent spatial neighbors. It then computes 10 local geometric measurements (distances, angles, sequence separations, and chirality) plus their 45 pairwise products. The resulting 55-dimensional vector is standardized against an analytical 3D Gaussian-polymer null model. This uses no learned weights, no discrete structural alphabet, and no corpus-fitted descriptor statistics.</p>
+<h3 id="two-stage-search">Two-stage search</h3>
+<p>A fast Stage-1 prefilter screens the database without running a full alignment on every entry. Stage 2 runs continuous Smith–Waterman alignment on the shortlisted candidates, followed by 3D superposition rescoring. In the default pure-MIT engine, the 3D rescore is <code>sqrt(lrLDDT × TM_ms)</code>. This division of labor makes large-database search fast while preserving detailed local alignments for the plausible hits.</p>
+<h3 id="confidence-weighting-for-predicted-structures">Confidence weighting for predicted structures</h3>
+<p>On predicted databases (AFDB-Clusters, ESM-Clusters, and BFVD30) and for AlphaFold or ModelCIF queries, residues are continuously weighted by pLDDT. The weight rises linearly from pLDDT 50 to 80. This down-weights low-confidence disordered regions instead of treating every predicted position as equally reliable.</p>
+<p>The name "zero-parameter" refers to the structural model. It uses geometry without learning weights from training structures. Search settings still matter, and some configurations also use amino acid sequence information.</p>
+<h2 id="privacy">Data privacy for unpublished structures</h2>
+<p>Uploaded <code>.pdb</code> / <code>.cif</code> files are processed in memory and in temporary files that are deleted by the end of the request. We never retain uploaded coordinates or sequences in persistent storage, log them, or use them to train models.</p>
+<p>Results for uploaded files are not cached on our servers. Switching the FNR target re-filters results locally in your browser. For remote large-database searches (AFDB-Clusters, ESM-Clusters, and BFVD30) with an upload, the parsed query chain is sent over HTTPS to the remote search backend and discarded when the search completes. Searches by public PDB or AlphaFold ID can reuse results from volatile server RAM for up to 24 hours. The remote search cache has a default 128 MB compressed cap and is cleared on restart or when the backend reports a database update.</p>
+<p>Aggregate, cookie-free counters monitor server health. Query IDs, sequences, and coordinates are never tracked. For strict offline privacy on confidential unpublished structures, <a href="https://github.com/ronboger/zerop">run 0p locally</a>.</p>
+<h2 id="resources">Benchmarks, code, databases, and paper</h2>
+<ul><li><a href="https://0psearch.com/docs/validation/">Validation results</a>: benchmark conditions, retrieval sensitivity, and residue-alignment accuracy.</li><li><a href="https://github.com/ronboger/zerop">Source code and command-line software</a>: installation, local search, and alignment documentation.</li><li><a href="https://doi.org/10.5281/zenodo.25293491">Prebuilt databases on Zenodo</a>: compact searchable database files.</li><li><a href="https://doi.org/10.64898/2026.12.03.771265">Boger and Doudna bioRxiv preprint</a>: methods, experiments, and benchmark details.</li></ul>
+  </article>
+</main>
+<footer class="site-footer">
+  <div class="footer-inner">
+    <span class="footer-brand"><strong>0p</strong> · Cα protein structure search</span>
+    <nav class="footer-nav" aria-label="Footer navigation">
+      <a href="/">Search</a>
+      <a href="/docs/">Guide</a>
+      <a href="/docs/validation/">Validation</a>
+      <a href="https://doi.org/10.64898/2026.12.03.771265">Paper</a>
+      <a href="https://github.com/ronboger/zerop">GitHub</a>
+    </nav>
+  </div>
+  <p class="footer-cite">Cite: Boger &amp; Doudna, <a href="https://doi.org/10.64898/2026.12.03.771265"><i>bioRxiv</i> 2026</a> · Databases: <a href="https://doi.org/10.5281/zenodo.25293491">Zenodo</a></p>
+</footer>
+</body>
+</html>

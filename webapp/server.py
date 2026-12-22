@@ -191,12 +191,16 @@ def normalize_public_url(raw: str | None) -> str:
     return val
 
 
+def load_hashed_asset(path: Path, media_type: str) -> tuple[bytes, str, str]:
+    body = path.read_bytes()
+    return body, media_type, hashlib.sha256(body).hexdigest()[:8]
+
+
 def load_hashed_assets(static_dir: Path) -> dict[str, tuple[bytes, str, str]]:
     """Read the front-end assets once and return {name: (bytes, media type, sha256[:8])}."""
     out = {}
     for name, media_type in HASHED_ASSETS.items():
-        body = (Path(static_dir) / name).read_bytes()
-        out[name] = (body, media_type, hashlib.sha256(body).hexdigest()[:8])
+        out[name] = load_hashed_asset(Path(static_dir) / name, media_type)
     return out
 
 
@@ -207,9 +211,12 @@ def load_root_assets(static_dir: Path) -> dict[str, tuple[bytes, str, str]]:
     for name, media_type in ROOT_ASSETS.items():
         p = base / name
         if p.is_file():
-            body = p.read_bytes()
-            out[name] = (body, media_type, hashlib.sha256(body).hexdigest()[:8])
+            out[name] = load_hashed_asset(p, media_type)
     return out
+
+
+def read_optional_text(path: Path) -> str | None:
+    return path.read_text(encoding="utf-8") if path.is_file() else None
 
 
 _CF_TOKEN_RE = re.compile(r"^[A-Za-z0-9]{16,64}$")
@@ -225,6 +232,29 @@ def render_index_html(
     """Point index.html at content-hashed assets, public URL, and optional Cloudflare Web Analytics."""
     html = html.replace('href="style.css"', f'href="style.css?v={assets["style.css"][2]}"')
     html = html.replace('src="app.js"', f'src="app.js?v={assets["app.js"][2]}"')
+    return _render_page_metadata(html, cf_analytics_token, public_url, root_assets)
+
+
+def render_doc_html(
+    html: str,
+    *,
+    guide_css_sha: str = "",
+    cf_analytics_token: str = "",
+    public_url: str = DEFAULT_PUBLIC_URL,
+    root_assets: dict[str, tuple[bytes, str, str]] | None = None,
+) -> str:
+    """Render a docs page with its versioned stylesheet and deployment metadata."""
+    if guide_css_sha:
+        html = html.replace('href="/docs/guide.css"', f'href="/docs/guide.css?v={guide_css_sha}"')
+    return _render_page_metadata(html, cf_analytics_token, public_url, root_assets)
+
+
+def _render_page_metadata(
+    html: str,
+    cf_analytics_token: str,
+    public_url: str,
+    root_assets: dict[str, tuple[bytes, str, str]] | None,
+) -> str:
     base_url = normalize_public_url(public_url)
     if base_url != DEFAULT_PUBLIC_URL:
         html = html.replace(DEFAULT_PUBLIC_URL, base_url)
@@ -262,6 +292,16 @@ def render_sitemap_xml(public_url: str = DEFAULT_PUBLIC_URL) -> bytes:
         "    <changefreq>weekly</changefreq>\n"
         "    <priority>1.0</priority>\n"
         "  </url>\n"
+        "  <url>\n"
+        f"    <loc>{base_url}/docs/</loc>\n"
+        "    <changefreq>weekly</changefreq>\n"
+        "    <priority>0.8</priority>\n"
+        "  </url>\n"
+        "  <url>\n"
+        f"    <loc>{base_url}/docs/validation/</loc>\n"
+        "    <changefreq>monthly</changefreq>\n"
+        "    <priority>0.8</priority>\n"
+        "  </url>\n"
         "</urlset>\n"
     ).encode("utf-8")
 
@@ -269,24 +309,33 @@ def render_sitemap_xml(public_url: str = DEFAULT_PUBLIC_URL) -> bytes:
 def render_llms_txt(public_url: str = DEFAULT_PUBLIC_URL) -> bytes:
     base_url = normalize_public_url(public_url)
     return (
-        "# 0p (zerop) — Zero-Parameter Protein Structure Search\n\n"
-        f"> Live web server: {base_url}/\n"
-        "> Source code (MIT): https://github.com/ronboger/zerop\n"
-        "> Preprint: Boger & Doudna, bioRxiv (2026), https://doi.org/10.64898/2026.12.03.771265\n"
-        "> Prebuilt databases (Zenodo): https://doi.org/10.5281/zenodo.25293491\n\n"
-        "## What 0p does\n"
-        "- Searches and aligns 3D protein structures using continuous 55D local C-alpha geometry and Smith-Waterman alignment.\n"
-        "- Zero trained neural network weights, zero discrete structural alphabets, and zero corpus-fitted descriptor statistics.\n"
-        "- Conformal recall control (FNR target selection) and calibrated Venn-Abers fold and superfamily homology probabilities.\n"
-        "- Continuous pLDDT confidence weighting for predicted structures.\n\n"
-        "## Searchable databases on 0psearch.com\n"
-        "- AFDB-Clusters: 2,026,453 AlphaFold DB cluster representatives\n"
-        "- ESM-Clusters: 1,583,999 AFESM metagenomic structures\n"
-        "- BFVD30: 1,291,880 viral protein structures (BFVD v3)\n"
+        "# 0p (zerop)\n\n"
+        "> Free, open-source protein structure search and 3D alignment from continuous C-alpha backbone geometry.\n\n"
+        "## Resources\n\n"
+        f"- [Search]({base_url}/) — Interactive browser search across 5M+ protein structures and pairwise 3D alignment\n"
+        f"- [Search and alignment guide]({base_url}/docs/) — Which database to choose, supported inputs, "
+        "reading scores and probabilities, and data privacy\n"
+        f"- [Validation benchmarks]({base_url}/docs/validation/) — Search speed, remote fold sensitivity, "
+        "and curated residue alignment accuracy (bioRxiv v1)\n"
+        f"- [Full documentation text]({base_url}/llms-full.txt) — Complete plain-text guide and validation summary\n"
+        "- [Source code and CLI (MIT)](https://github.com/ronboger/zerop)\n"
+        "- [Preprint (Boger & Doudna, bioRxiv v1, Dec 7, 2026)](https://doi.org/10.64898/2026.12.03.771265)\n"
+        "- [Prebuilt databases (Zenodo)](https://doi.org/10.5281/zenodo.25293491)\n\n"
+        "## Searchable databases\n\n"
+        "- AFDB-Clusters: 2,026,453 AlphaFold DB cluster representatives (pLDDT-weighted)\n"
+        "- ESM-Clusters: 1,583,999 AFESM metagenomic structures (pLDDT-weighted)\n"
+        "- BFVD30: 1,291,880 viral protein structures from BFVD v3 (pLDDT-weighted)\n"
         "- PDB50: 76,080 RCSB PDB 50% sequence-identity representatives\n"
         "- CATH S40: 30,744 non-redundant CATH domains\n"
         "- SCOPe40: 11,202 SCOPe 2.01 domains\n"
     ).encode("utf-8")
+
+
+def render_llms_full_txt(raw_text: str, public_url: str = DEFAULT_PUBLIC_URL) -> bytes:
+    base_url = normalize_public_url(public_url)
+    if base_url != DEFAULT_PUBLIC_URL:
+        raw_text = raw_text.replace(DEFAULT_PUBLIC_URL, base_url)
+    return raw_text.encode("utf-8")
 
 
 class SeoHeadersMiddleware:
@@ -1138,6 +1187,16 @@ def create_app(engine: FastZeroPEngine, static_dir: str | Path) -> FastAPI:
     def static_index_redirect():
         return RedirectResponse("/", status_code=301)
 
+    @app.api_route("/docs", methods=["GET", "HEAD"])
+    @app.api_route("/static/docs/index.html", methods=["GET", "HEAD"])
+    def docs_redirect():
+        return RedirectResponse("/docs/", status_code=301)
+
+    @app.api_route("/docs/validation", methods=["GET", "HEAD"])
+    @app.api_route("/static/docs/validation/index.html", methods=["GET", "HEAD"])
+    def validation_redirect():
+        return RedirectResponse("/docs/validation/", status_code=301)
+
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
     # Content-hashed cache busting: index.html is never cached and points at style.css?v=<sha8> /
@@ -1158,6 +1217,28 @@ def create_app(engine: FastZeroPEngine, static_dir: str | Path) -> FastAPI:
     sitemap_bytes = render_sitemap_xml(public_url)
     llms_bytes = render_llms_txt(public_url)
 
+    docs_dir = static_dir / "docs"
+    guide_css_path = docs_dir / "guide.css"
+    guide_css = load_hashed_asset(guide_css_path, "text/css; charset=utf-8") if guide_css_path.is_file() else None
+    guide_css_sha = guide_css[2] if guide_css else ""
+
+    def load_doc_page(path: Path) -> bytes | None:
+        html = read_optional_text(path)
+        if html is None:
+            return None
+        return render_doc_html(
+            html,
+            guide_css_sha=guide_css_sha,
+            cf_analytics_token=cf_token,
+            public_url=public_url,
+            root_assets=root_assets,
+        ).encode("utf-8")
+
+    docs_bytes = load_doc_page(docs_dir / "index.html")
+    validation_bytes = load_doc_page(docs_dir / "validation" / "index.html")
+    llms_full_text = read_optional_text(static_dir / "llms-full.txt")
+    llms_full_bytes = render_llms_full_txt(llms_full_text, public_url) if llms_full_text is not None else None
+
     def _etag_matches(request: Request, sha8: str) -> bool:
         inm = request.headers.get("if-none-match", "")
         if not inm:
@@ -1169,25 +1250,24 @@ def create_app(engine: FastZeroPEngine, static_dir: str | Path) -> FastAPI:
                 return True
         return False
 
-    def bytes_response(request: Request, body: bytes, media_type: str, headers: dict[str, str]) -> Response:
+    def bytes_response(request: Request, body: bytes | None, media_type: str, headers: dict[str, str]) -> Response:
+        if body is None:
+            raise HTTPException(404, "Not Found")
         out_headers = dict(headers)
         out_headers["Content-Length"] = str(len(body))
         content = b"" if request.method == "HEAD" else body
         return Response(content, media_type=media_type, headers=out_headers)
 
-    def asset_response(name: str, request: Request) -> Response:
-        body, media_type, sha8 = assets[name]
-        cache = IMMUTABLE_CACHE if request.query_params.get("v") == sha8 else "no-cache"
-        hdrs = {"Cache-Control": cache, "ETag": f'"{sha8}"'}
-        if _etag_matches(request, sha8):
-            return Response(status_code=304, headers=hdrs)
-        return bytes_response(request, body, media_type, hdrs)
-
-    def root_asset_response(name: str, request: Request) -> Response:
-        if name not in root_assets:
+    def asset_response(
+        request: Request,
+        asset: tuple[bytes, str, str] | None,
+        *,
+        unversioned_cache: str = "no-cache",
+    ) -> Response:
+        if asset is None:
             raise HTTPException(404, "Not Found")
-        body, media_type, sha8 = root_assets[name]
-        cache = IMMUTABLE_CACHE if request.query_params.get("v") == sha8 else "public, max-age=86400"
+        body, media_type, sha8 = asset
+        cache = IMMUTABLE_CACHE if request.query_params.get("v") == sha8 else unversioned_cache
         hdrs = {"Cache-Control": cache, "ETag": f'"{sha8}"'}
         if _etag_matches(request, sha8):
             return Response(status_code=304, headers=hdrs)
@@ -1195,17 +1275,21 @@ def create_app(engine: FastZeroPEngine, static_dir: str | Path) -> FastAPI:
 
     @app.api_route("/style.css", methods=["GET", "HEAD"])
     def root_css(request: Request):
-        return asset_response("style.css", request)
+        return asset_response(request, assets["style.css"])
 
     @app.api_route("/app.js", methods=["GET", "HEAD"])
     def root_js(request: Request):
-        return asset_response("app.js", request)
+        return asset_response(request, assets["app.js"])
+
+    @app.api_route("/docs/guide.css", methods=["GET", "HEAD"])
+    def docs_css(request: Request):
+        return asset_response(request, guide_css)
 
     for _asset_name in ROOT_ASSETS:
         def _make_root_route(name: str):
             @app.api_route(f"/{name}", methods=["GET", "HEAD"])
             def _serve_root_asset(request: Request):
-                return root_asset_response(name, request)
+                return asset_response(request, root_assets.get(name), unversioned_cache="public, max-age=86400")
             _serve_root_asset.__name__ = f"root_asset_{name.replace('.', '_').replace('-', '_')}"
         _make_root_route(_asset_name)
 
@@ -1220,6 +1304,20 @@ def create_app(engine: FastZeroPEngine, static_dir: str | Path) -> FastAPI:
     @app.api_route("/llms.txt", methods=["GET", "HEAD"])
     def llms_txt(request: Request):
         return bytes_response(request, llms_bytes, "text/plain; charset=utf-8", {"Cache-Control": "public, max-age=86400"})
+
+    @app.api_route("/llms-full.txt", methods=["GET", "HEAD"])
+    def llms_full_txt(request: Request):
+        return bytes_response(
+            request, llms_full_bytes, "text/plain; charset=utf-8", {"Cache-Control": "public, max-age=86400"}
+        )
+
+    @app.api_route("/docs/", methods=["GET", "HEAD"])
+    def docs(request: Request):
+        return bytes_response(request, docs_bytes, "text/html; charset=utf-8", {"Cache-Control": "no-cache"})
+
+    @app.api_route("/docs/validation/", methods=["GET", "HEAD"])
+    def validation(request: Request):
+        return bytes_response(request, validation_bytes, "text/html; charset=utf-8", {"Cache-Control": "no-cache"})
 
     @app.api_route("/", methods=["GET", "HEAD"])
     def index(request: Request):

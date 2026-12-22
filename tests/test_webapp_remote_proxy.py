@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import hashlib
 import json
 import os
 import random
+import shutil
 import subprocess
 import threading
 import time
@@ -1616,18 +1618,46 @@ def test_stats_endpoint_and_cf_analytics(mini_db, monkeypatch):
     assert body["cf_analytics_enabled"] is True
 
 
-def test_seo_routes_head_and_headers(mini_db, monkeypatch):
-    """Verify robots.txt, sitemap.xml, llms.txt, root assets, HEAD support, and X-Robots-Tag."""
-    import xml.etree.ElementTree as ET
-    from fastapi.testclient import TestClient
-    from webapp.engine import FastZeroPEngine
-    from webapp.server import create_app
+def _seo_static_dir(tmp_path: Path) -> Path:
+    static_dir = ROOT / "webapp" / "static"
+    doc_template = (
+        '<!doctype html><html><head><link rel="canonical" href="https://0psearch.com{path}">'
+        '<link rel="stylesheet" href="/docs/guide.css">'
+        '<meta property="og:image" content="https://0psearch.com/og-image.png">'
+        "</head><body><h1>{title}</h1></body></html>\n"
+    )
+    fixtures = {
+        "docs/index.html": doc_template.format(path="/docs/", title="Search and alignment guide"),
+        "docs/validation/index.html": doc_template.format(path="/docs/validation/", title="Validation benchmarks"),
+        "docs/guide.css": "body { color: #222; }\n",
+        "llms-full.txt": "# Search and alignment guide\n\nSee https://0psearch.com/docs/ for the guide.\n",
+    }
+    missing = {name: content for name, content in fixtures.items() if not (static_dir / name).is_file()}
+    if not missing:
+        return static_dir
 
-    static_dir = Path(__file__).resolve().parents[1] / "webapp" / "static"
+    static_dir = shutil.copytree(static_dir, tmp_path / "static")
+    for name, content in missing.items():
+        path = static_dir / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    return static_dir
+
+
+def test_seo_routes_head_and_headers(mini_db, monkeypatch, tmp_path):
+    """Verify public SEO resources, HEAD support, caching, and crawler headers."""
+    import xml.etree.ElementTree as ET
+    from webapp.engine import FastZeroPEngine
+    from webapp.server import DEFAULT_PUBLIC_URL, IMMUTABLE_CACHE, create_app, normalize_public_url
+
+    static_dir = _seo_static_dir(tmp_path)
     eng = FastZeroPEngine([dict(id="mini", label="Mini", kind="scope", prefix=str(mini_db))], BINARY, threads=2)
 
-    monkeypatch.setenv("ZEROP_PUBLIC_URL", "https://search.example.org/")
+    public_url = "https://search.example.org"
+    cf_token = "abcdef1234567890abcdef1234567890"
+    monkeypatch.setenv("ZEROP_PUBLIC_URL", f"{public_url}/")
     monkeypatch.setenv("ZEROP_STATS_TOKEN", "seo-stats-token")
+    monkeypatch.setenv("ZEROP_CF_ANALYTICS_TOKEN", cf_token)
     c = TestClient(create_app(eng, static_dir))
 
     # HEAD on / must succeed without incrementing page_views
@@ -1648,23 +1678,89 @@ def test_seo_routes_head_and_headers(mini_db, monkeypatch):
     assert "https://search.example.org/og-image.png?v=" in r_root.text
     assert "https://0psearch.com" not in r_root.text
 
-    # robots.txt, sitemap.xml, llms.txt (both GET and HEAD)
-    r_robots = c.get("/robots.txt")
-    assert r_robots.status_code == 200
-    assert "Disallow: /api/" in r_robots.text
-    assert "Sitemap: https://search.example.org/sitemap.xml" in r_robots.text
-    assert c.head("/robots.txt").status_code == 200
+    public_resources = {
+        "/robots.txt": ("text/plain", "public, max-age=86400"),
+        "/sitemap.xml": ("application/xml", "public, max-age=86400"),
+        "/llms.txt": ("text/plain", "public, max-age=86400"),
+        "/llms-full.txt": ("text/plain", "public, max-age=86400"),
+        "/docs/": ("text/html", "no-cache"),
+        "/docs/validation/": ("text/html", "no-cache"),
+        "/docs/guide.css": ("text/css", "no-cache"),
+    }
+    responses = {}
+    for path, (media_type, cache_control) in public_resources.items():
+        get, head = c.get(path), c.head(path)
+        for response in (get, head):
+            assert response.status_code == 200, path
+            assert response.headers["content-type"] == f"{media_type}; charset=utf-8", path
+            assert response.headers["cache-control"] == cache_control, path
+            assert response.headers["x-content-type-options"] == "nosniff", path
+            assert response.headers["referrer-policy"] == "strict-origin-when-cross-origin", path
+            assert "x-robots-tag" not in response.headers, path
+            assert int(response.headers["content-length"]) == len(get.content), path
+        assert get.content and head.content == b"", path
+        responses[path] = get
 
-    r_sm = c.get("/sitemap.xml")
-    assert r_sm.status_code == 200 and "xml" in r_sm.headers["content-type"]
-    tree = ET.fromstring(r_sm.text)
-    locs = [el.text for el in tree.iter() if el.tag.endswith("loc")]
-    assert locs == ["https://search.example.org/"]
-    assert c.head("/sitemap.xml").status_code == 200
+    robots = responses["/robots.txt"].text.splitlines()
+    assert {"Allow: /", "Disallow: /api/", "Disallow: /healthz", f"Sitemap: {public_url}/sitemap.xml"} <= set(robots)
 
-    r_llms = c.get("/llms.txt")
-    assert r_llms.status_code == 200 and "https://search.example.org/" in r_llms.text
-    assert c.head("/llms.txt").status_code == 200
+    sitemap = ET.fromstring(responses["/sitemap.xml"].content)
+    ns = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+    entries = [
+        tuple(url.findtext(f"s:{field}", namespaces=ns) for field in ("loc", "priority", "changefreq"))
+        for url in sitemap.findall("s:url", ns)
+    ]
+    assert entries == [
+        (f"{public_url}/", "1.0", "weekly"),
+        (f"{public_url}/docs/", "0.8", "weekly"),
+        (f"{public_url}/docs/validation/", "0.8", "monthly"),
+    ]
+
+    llms = responses["/llms.txt"].text
+    for path in ("/", "/docs/", "/docs/validation/", "/llms-full.txt"):
+        assert f"]({public_url}{path})" in llms
+    assert DEFAULT_PUBLIC_URL not in llms
+    for database in (
+        "AFDB-Clusters: 2,026,453",
+        "ESM-Clusters: 1,583,999",
+        "BFVD30: 1,291,880",
+        "PDB50: 76,080",
+        "CATH S40: 30,744",
+        "SCOPe40: 11,202",
+    ):
+        assert f"- {database} " in llms
+    raw_full = (static_dir / "llms-full.txt").read_text(encoding="utf-8")
+    assert responses["/llms-full.txt"].text == raw_full.replace(DEFAULT_PUBLIC_URL, public_url)
+
+    css_path = "/docs/guide.css"
+    css_body = (static_dir / "docs/guide.css").read_bytes()
+    css_sha = hashlib.sha256(css_body).hexdigest()[:8]
+    css_etag = f'"{css_sha}"'
+    assert responses[css_path].content == css_body
+    assert responses[css_path].headers["etag"] == css_etag
+    assert c.get(f"{css_path}?v=stale").headers["cache-control"] == "no-cache"
+    for method in (c.get, c.head):
+        versioned_css = method(f"{css_path}?v={css_sha}")
+        assert versioned_css.status_code == 200
+        assert versioned_css.headers["cache-control"] == IMMUTABLE_CACHE
+        assert versioned_css.headers["etag"] == css_etag
+        for url, cache_control in ((css_path, "no-cache"), (f"{css_path}?v={css_sha}", IMMUTABLE_CACHE)):
+            cached_css = method(url, headers={"If-None-Match": css_etag})
+            assert cached_css.status_code == 304 and cached_css.content == b""
+            assert cached_css.headers["etag"] == css_etag
+            assert cached_css.headers["cache-control"] == cache_control
+
+    og_etag = c.get("/og-image.png").headers["etag"]
+    og_sha = og_etag.strip('"')
+    for path in ("/docs/", "/docs/validation/"):
+        html = responses[path].text
+        assert f'<link rel="canonical" href="{public_url}{path}">' in html
+        assert f'href="{css_path}?v={css_sha}"' in html
+        assert f"{public_url}/og-image.png?v={og_sha}" in html
+        assert DEFAULT_PUBLIC_URL not in html
+        head = html.split("</head>", 1)[0]
+        assert "static.cloudflareinsights.com/beacon.min.js" in head
+        assert cf_token in head
 
     # Root icons, OG image, webmanifest, and CSS/JS support GET & HEAD
     for path in (
@@ -1688,19 +1784,42 @@ def test_seo_routes_head_and_headers(mini_db, monkeypatch):
         ra = c.get(api_path)
         assert ra.status_code == 200, api_path
         assert ra.headers.get("x-robots-tag") == "noindex, nofollow", api_path
-    assert c.head("/healthz").status_code == 200
+    health_head = c.head("/healthz")
+    assert health_head.status_code == 200 and health_head.headers["x-robots-tag"] == "noindex, nofollow"
     r_401 = c.get("/api/stats")
     assert r_401.status_code == 401 and r_401.headers.get("x-robots-tag") == "noindex, nofollow"
 
-    # /static/index.html redirects to / rather than leaking raw template
-    r_raw = c.get("/static/index.html", follow_redirects=False)
-    assert r_raw.status_code == 301 and r_raw.headers["location"] == "/"
+    redirects = {
+        "/static/index.html": "/",
+        "/docs": "/docs/",
+        "/docs/validation": "/docs/validation/",
+        "/static/docs/index.html": "/docs/",
+        "/static/docs/validation/index.html": "/docs/validation/",
+    }
+    for method in (c.get, c.head):
+        for source, target in redirects.items():
+            redirect = method(source, follow_redirects=False)
+            assert redirect.status_code == 301 and redirect.headers["location"] == target, source
+        for path in ("/no-such-page", "/docs/no-such-page/"):
+            assert method(path, follow_redirects=False).status_code == 404, path
 
     # Conditional ETag returns 304 on root assets
-    og_etag = c.get("/og-image.png").headers["etag"]
     assert c.get("/og-image.png", headers={"If-None-Match": og_etag}).status_code == 304
 
     # Host-only origin validation rejects path/query overrides
-    from webapp.server import DEFAULT_PUBLIC_URL, normalize_public_url
     assert normalize_public_url("https://example.org/subpath") == DEFAULT_PUBLIC_URL
     assert normalize_public_url("https://example.org:8443/") == "https://example.org:8443"
+
+
+def test_seo_missing_optional_docs(mini_db, tmp_path):
+    from webapp.engine import FastZeroPEngine
+    from webapp.server import create_app
+
+    for name in ("index.html", "style.css", "app.js"):
+        shutil.copyfile(ROOT / "webapp" / "static" / name, tmp_path / name)
+    eng = FastZeroPEngine([dict(id="mini", label="Mini", kind="scope", prefix=str(mini_db))], BINARY, threads=2)
+    c = TestClient(create_app(eng, tmp_path))
+
+    for path in ("/docs/", "/docs/validation/", "/docs/guide.css", "/llms-full.txt"):
+        assert c.get(path).status_code == 404, path
+        assert c.head(path).status_code == 404, path

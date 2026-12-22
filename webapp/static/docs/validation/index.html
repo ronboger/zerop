@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Validation benchmarks — 0p</title>
+<meta name="description" content="Benchmark conditions and results for 0p search speed, distant structural-match sensitivity, and residue-alignment accuracy on SCOPe40, CATH S40, HOMSTRAD, MALIDUP, and MALISAM.">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<link rel="canonical" href="https://0psearch.com/docs/validation/">
+<meta property="og:site_name" content="0p (zerop)">
+<meta property="og:title" content="Validation benchmarks — 0p">
+<meta property="og:description" content="Benchmark conditions and results for 0p search speed, distant structural-match sensitivity, and residue-alignment accuracy on SCOPe40, CATH S40, HOMSTRAD, MALIDUP, and MALISAM.">
+<meta property="og:type" content="article">
+<meta property="og:url" content="https://0psearch.com/docs/validation/">
+<meta property="og:locale" content="en_US">
+<meta property="og:image" content="https://0psearch.com/og-image.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="0p zero-parameter protein structure search and 3D alignment">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Validation benchmarks — 0p">
+<meta name="twitter:description" content="Benchmark conditions and results for 0p search speed, distant structural-match sensitivity, and residue-alignment accuracy on SCOPe40, CATH S40, HOMSTRAD, MALIDUP, and MALISAM.">
+<meta name="twitter:image" content="https://0psearch.com/og-image.png">
+<meta name="twitter:image:alt" content="0p zero-parameter protein structure search and 3D alignment">
+<meta name="theme-color" content="#FAF8F4">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/docs/guide.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "TechArticle",
+      "@id": "https://0psearch.com/docs/validation/#article",
+      "headline": "How 0p was evaluated",
+      "name": "Validation benchmarks — 0p",
+      "description": "Benchmark conditions and results for 0p search speed, distant structural-match sensitivity, and residue-alignment accuracy on SCOPe40, CATH S40, HOMSTRAD, MALIDUP, and MALISAM.",
+      "url": "https://0psearch.com/docs/validation/",
+      "inLanguage": "en",
+      "isAccessibleForFree": true,
+      "image": "https://0psearch.com/og-image.png",
+      "author": [
+        {
+          "@type": "Person",
+          "name": "Ron S. Boger"
+        },
+        {
+          "@type": "Person",
+          "name": "Jennifer A. Doudna"
+        }
+      ],
+      "publisher": {
+        "@type": "Organization",
+        "name": "0p",
+        "url": "https://0psearch.com/"
+      },
+      "isPartOf": {
+        "@type": "WebSite",
+        "@id": "https://0psearch.com/#website",
+        "name": "0p",
+        "url": "https://0psearch.com/"
+      },
+      "about": {
+        "@type": "SoftwareApplication",
+        "name": "0p Protein Structure Search",
+        "applicationCategory": "ScienceApplication",
+        "url": "https://0psearch.com/"
+      },
+      "citation": {
+        "@type": "ScholarlyArticle",
+        "headline": "A zero-parameter biophysical model outperforms learned protein structural alignments",
+        "sameAs": "https://doi.org/10.64898/2026.12.03.771265",
+        "author": [
+          {
+            "@type": "Person",
+            "name": "Ron S. Boger"
+          },
+          {
+            "@type": "Person",
+            "name": "Jennifer A. Doudna"
+          }
+        ]
+      }
+    },
+    {
+      "@type": "BreadcrumbList",
+      "@id": "https://0psearch.com/docs/validation/#breadcrumb",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "0p",
+          "item": "https://0psearch.com/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Guide",
+          "item": "https://0psearch.com/docs/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 3,
+          "name": "Validation",
+          "item": "https://0psearch.com/docs/validation/"
+        }
+      ]
+    }
+  ]
+}
+</script>
+</head>
+<body>
+<a class="skip-link" href="#main-content">Skip to content</a>
+<header class="site-header">
+  <div class="header-inner">
+    <a class="brand" href="/" aria-label="0p home">
+      <span class="mark">0p</span>
+      <span class="brand-text">
+        <span class="wordmark">0p</span>
+        <span class="tagline">Cα protein structure search</span>
+      </span>
+    </a>
+    <nav class="site-nav" aria-label="Documentation navigation">
+        <a href="/">Search</a>
+        <a href="/docs/">Guide</a>
+        <a href="/docs/validation/" aria-current="page">Validation</a>
+        <a href="https://doi.org/10.64898/2026.12.03.771265">Paper</a>
+        <a href="https://github.com/ronboger/zerop">GitHub</a>
+    </nav>
+  </div>
+</header>
+<main class="docs-main" id="main-content" tabindex="-1">
+  <article class="docs-article">
+<h1 id="how-0p-was-evaluated">How 0p was evaluated</h1>
+<p>A search can find the right protein and still align the wrong residues. The 0p study evaluated three questions separately. How fast is a search? How early do relevant structures appear? How closely do the aligned residues match expert annotations?</p>
+<h2 id="speed">Search speed</h2>
+<p>In the disk-backed benchmark, 0p averaged <strong>22.96 ms per query on SCOPe40</strong> and <strong>25.53 ms on CATH S40</strong>. The search kept up to 1,000 candidates for alignment. The researchers timed repeated runs after warm-up on 16 threads of an Intel Xeon Silver 4210.</p>
+<p>These figures exclude feature extraction from raw PDB files. A browser search also depends on the database size, upload time and server load. See Figure 4c and Supplementary Table S8b.</p>
+<h2 id="sensitivity">Sensitivity to distant structural matches</h2>
+<p>On <strong>10,203 held-out SCOPe40 queries</strong>, 0p scored <strong>0.194</strong> on the Fold ROC5 metric. On <strong>1,000 CATH S40 queries</strong>, it scored <strong>0.160</strong> on Topology ROC5. These results used the two-stage search with sequence scoring and 3D rescoring at matched candidate counts.</p>
+<p>Both tests ask whether the search can recover proteins with a similar overall shape from different evolutionary groups. ROC5 measures how many relevant matches appear early in the results. It averages the fraction recovered before the first, second, third, fourth and fifth false hits. Higher scores mean more relevant matches appeared early. See Figure 2a–b and Supplementary Table S1d.</p>
+<h2 id="alignment">Accuracy of residue alignments</h2>
+<p>The authors also tested whether 0p paired the same residues as human curators. They scored structure-only local alignments with exact residue-pair F1, a measure that balances correct predictions against missed pairs. A score of 1 means a perfect match to the reference.</p>
+<ul><li><strong>HOMSTRAD</strong>: 0.870 across 800 homologous pairs</li><li><strong>MALIDUP</strong>: 0.668 across 241 internal duplications</li><li><strong>MALISAM</strong>: 0.429 across 130 structural analogs</li></ul>
+<p>The lower scores on structural analogs show why a similar overall shape can leave individual residue matches uncertain. See Figure 2c–e and Supplementary Tables S3a–c.</p>
+<h2 id="source">Source</h2>
+<p>Ron S. Boger and Jennifer A. Doudna, <a href="https://doi.org/10.64898/2026.12.03.771265">A zero-parameter biophysical model outperforms learned protein structural alignments</a>. bioRxiv preprint, version 1, posted December 7, 2026. These results describe the paper's benchmark configurations. The authors reported them before peer review.</p>
+<p>Return to the <a href="https://0psearch.com/docs/">Search and alignment guide</a> or run a search on the <a href="https://0psearch.com/">0p web server</a>.</p>
+  </article>
+</main>
+<footer class="site-footer">
+  <div class="footer-inner">
+    <span class="footer-brand"><strong>0p</strong> · Cα protein structure search</span>
+    <nav class="footer-nav" aria-label="Footer navigation">
+      <a href="/">Search</a>
+      <a href="/docs/">Guide</a>
+      <a href="/docs/validation/">Validation</a>
+      <a href="https://doi.org/10.64898/2026.12.03.771265">Paper</a>
+      <a href="https://github.com/ronboger/zerop">GitHub</a>
+    </nav>
+  </div>
+  <p class="footer-cite">Cite: Boger &amp; Doudna, <a href="https://doi.org/10.64898/2026.12.03.771265"><i>bioRxiv</i> 2026</a> · Databases: <a href="https://doi.org/10.5281/zenodo.25293491">Zenodo</a></p>
+</footer>
+</body>
+</html>
