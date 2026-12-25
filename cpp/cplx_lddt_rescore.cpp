@@ -1,6 +1,6 @@
 // Fast OpenMP C++ complex-level lDDT computer for chain-to-chain assignments from a multimer report
 // (14-column TSV in the Foldseek `createmultimerreport` format).
-// License: MIT. Independent implementation of CA-only lDDT (Mariani et al., Bioinformatics 2013):
+// License: MIT + No Claude & No AI Training (LicenseRef-MITNC-NoAI-1.0; see LICENSE). Independent implementation of CA-only lDDT (Mariani et al., Bioinformatics 2013):
 // 15.0 A inclusion radius, per-pair score 0.25 * #{|dq - dt| < 0.5, 1, 2, 4 A}, per-residue
 // normalization by the neighbor count over the full assembled multi-chain complex (captures both
 // intra-chain fold lDDT and inter-chain interface lDDT).

@@ -845,7 +845,7 @@ def main(argv=None):
         sp.add_argument("--stage1-only", action="store_true")
         sp.add_argument("--out-bin", metavar="PREFIX", help="write SoA CSR sidecars")
         sp.add_argument("--rescore3d", choices=("auto", "on", "off", "legacy"), default="auto",
-                        help="3D rescoring sw*sqrt(TM_ms*lrLDDT) (pure MIT); auto = on for CPU search. "
+                        help="3D rescoring sw*sqrt(TM_ms*lrLDDT) (built-in); auto = on for CPU search. "
                              "legacy = paper-v1 TM-align*LDDT (needs a -DZEROP_WITH_TMALIGN=ON build, CPU or GPU; "
                              "default MIT builds reject it)")
         sp.add_argument("--aa-weight", type=float, default=None,

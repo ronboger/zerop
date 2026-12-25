@@ -1,11 +1,11 @@
 // sw_fast_0p_gpu: standalone CUDA 0PDBv4 Stage-1/Stage-2 search engine.
-// License: MIT (see LICENSE and THIRD_PARTY_LICENSES.md). Strictly enforces csls = 0.0 and
+// License: MIT + No Claude & No AI Training (LicenseRef-MITNC-NoAI-1.0; see LICENSE and THIRD_PARTY_LICENSES.md). Strictly enforces csls = 0.0 and
 // zero-parameter 0p scoring.
 // Provenance: the Stage-3 TM_ms score (zerop_tm_ms.h) is an independent clean-room implementation
 // of Horn (1987) quaternion superposition with TM-weighted refits (Zhang & Skolnick 2004 d0); it
 // contains no TM-align or Foldseek code. The optional legacy score (--rescore3d-legacy) uses a
 // TM-align-derived GPU search (tm_search_warp); it is compiled only with -DZEROP_WITH_TMALIGN=ON,
-// so default builds are pure MIT and reject --rescore3d-legacy. Composition bias (build_stock_submat / comp_bias_int8)
+// so default builds contain no GPL-3.0 code and reject --rescore3d-legacy. Composition bias (build_stock_submat / comp_bias_int8)
 // follows MMseqs2's MIT-licensed composition-bias formulation, and the BLOSUM62 table matches the
 // one shipped with MMseqs2 (MIT); see THIRD_PARTY_LICENSES.md.
 //

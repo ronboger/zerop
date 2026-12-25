@@ -1,6 +1,7 @@
 # Third-Party Notices and License Inventory
 
-`zerop` itself is released under the MIT License (see `LICENSE`). The default build contains no
+`zerop` itself is released under the MIT + No Claude & No AI Training License
+(`LicenseRef-MITNC-NoAI-1.0`; see `LICENSE`). The default build contains no
 GPL-licensed code. Bundled reference artifacts, some runtime dependencies and one optional build
 mode carry third-party terms, listed below.
 
@@ -8,7 +9,7 @@ mode carry third-party terms, listed below.
 
 Every CPU and GPU build includes the default 3D rescoring score
 `score = (fwd - rev) * sqrt(TM_ms * lrLDDT)` (`cpp/zerop_tm.h`, `cpp/zerop_tm_ms.h`). It is
-original MIT code; no third-party source is compiled or linked for it. Release binaries and the
+original code under `zerop`'s license (see `LICENSE`); no third-party source is compiled or linked for it. Release binaries and the
 web app image are built with `-DZEROP_WITH_TMALIGN=OFF` (the CMake default).
 
 `--rescore3d-legacy` (the paper-v1 score, Foldseek TM-align x all-pair lDDT) is available only
@@ -37,10 +38,13 @@ are compiled only under `#ifdef ZEROP_WITH_TMALIGN`. Default CPU and GPU builds 
 code; their `--rescore3d-legacy` exits with an error and `--has-tmalign` prints `0`.
 
 None of the Foldseek files are checked into this repository, and all code that uses them or derives
-from TM-align is behind `#ifdef ZEROP_WITH_TMALIGN`. Any distributed binary or container image built with
-`-DZEROP_WITH_TMALIGN=ON` combines MIT code with Foldseek/TM-align GPL-3.0-covered code and must be
-distributed under GPL-3.0 terms, together with all upstream notices (`FOLDSEEK_LICENSE.md`,
-`TMALIGN_LICENSE`, `MMSEQS_LICENSE.md`, `SIMDE_COPYING`) and corresponding source access.
+from TM-align is behind `#ifdef ZEROP_WITH_TMALIGN`. Any binary or container image built with
+`-DZEROP_WITH_TMALIGN=ON` combines `zerop` code (licensed under `LicenseRef-MITNC-NoAI-1.0`) with
+Foldseek/TM-align GPL-3.0-covered code. Because `zerop`'s No Claude and No AI Training clauses
+impose restrictions beyond GPL-3.0, combined binaries built with `-DZEROP_WITH_TMALIGN=ON` are for
+local/private use only and may not be redistributed without separate written permission from the
+copyright holder; upstream notices (`FOLDSEEK_LICENSE.md`, `TMALIGN_LICENSE`, `MMSEQS_LICENSE.md`,
+`SIMDE_COPYING`) apply to the Foldseek components.
 
 ## 1b. Kernel source provenance (`cpp/`)
 
@@ -48,10 +52,11 @@ The CPU kernels (`cpp/sw_fast_0p_mmap.cpp`, `cpp/sw_fast_0p.cpp`, `cpp/sw_gotoh_
 `cpp/sw_gotoh_iter2.cpp`, `cpp/sw_gotoh_mm_aln.cpp`, `cpp/cplx_lddt_rescore.cpp`), the shared
 headers (`cpp/zerop_tm.h`, `cpp/zerop_tm_ms.h`, `cpp/zerop_feat55.h`, `cpp/zerop_diag_*.h`,
 `cpp/zerop_ca_d16.h`) and the GPU kernel (`cpp/sw_fast_0p_gpu.cu`, `cpp/zerop_feat55_cuda.cuh`)
-are listed below. Code outside `#ifdef ZEROP_WITH_TMALIGN` blocks is MIT; the default build
-(`-DZEROP_WITH_TMALIGN=OFF`) compiles only that code.
+are listed below. Code outside `#ifdef ZEROP_WITH_TMALIGN` blocks is licensed under `LICENSE`
+(`LicenseRef-MITNC-NoAI-1.0`, with MMseqs2-adapted portions noted below under the MIT License); the
+default build (`-DZEROP_WITH_TMALIGN=OFF`) compiles only that code.
 
-**Independent implementations of published algorithms (MIT):**
+**Independent implementations of published algorithms (licensed under `LICENSE`):**
 
 - `TM_ms`, the TM-score of a fixed alignment normalized by the shorter alignment span
   (`cpp/zerop_tm_ms.h` and `cpp/zerop_tm.h` on CPU, shared seed-window schedule and d0 in
@@ -131,4 +136,4 @@ No font files are bundled in this repository.
 Foldseek executable with `lolalign` (GPL-3.0) strictly as a separate process.
 Users may also select `0p-lib` and supply their own separately built shared
 library, which zerop loads at runtime. The zerop distribution excludes Foldseek
-and LoL-align source. The default MIT build uses neither implementation.
+and LoL-align source. The default build uses neither implementation.

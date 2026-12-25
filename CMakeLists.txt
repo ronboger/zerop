@@ -10,7 +10,7 @@ set(ZEROP_ARCH "broadwell" CACHE STRING
     "Value for -march/-mtune. 'broadwell' (default, AVX2+FMA+F16C, matches the paper binaries) or 'native'.")
 option(ZEROP_STATIC "Link fully static binaries (as used for the paper's portable *_bdw builds)" OFF)
 option(ZEROP_WITH_TMALIGN
-       "Compile the legacy --rescore3d-legacy TM-align score (CPU: Foldseek lib/tmalign, GPL-3.0, needs FOLDSEEK_SRC_DIR; GPU: TM-align-derived search). --rescore3d is pure MIT and always built" OFF)
+       "Compile the legacy --rescore3d-legacy TM-align score (CPU: Foldseek lib/tmalign, GPL-3.0, needs FOLDSEEK_SRC_DIR, local use only; GPU: TM-align-derived search). --rescore3d is built-in and always built" OFF)
 option(ZEROP_ENABLE_VNNI256
        "Compile runtime-dispatched 256-bit AVX-512 VNNI kernel in sw_fast_0p_mmap on x86_64" ON)
 option(ZEROP_WITH_CUDA
@@ -36,7 +36,7 @@ set(ZEROP_CXX_FLAGS -O3 -DNDEBUG -fsigned-char
 
 # ---------------------------------------------------------------------------
 # Stage-3 3D rescoring
-#   --rescore3d        sw * sqrt(TM_ms * lrLDDT): pure MIT (cpp/zerop_tm.h), always built.
+#   --rescore3d        sw * sqrt(TM_ms * lrLDDT): built-in (cpp/zerop_tm.h), always built.
 #   --rescore3d-legacy paper-v1 Foldseek TM-align * all-pair LDDT: needs the optional,
 #                      GPL-3.0 Foldseek lib/tmalign + MMseqs2 simd headers below.
 # ---------------------------------------------------------------------------
@@ -56,11 +56,11 @@ if(ZEROP_WITH_TMALIGN)
   # Same flags as Foldseek's own tmalign target (no automatic FMA contraction).
   target_compile_options(zerop_tmalign PRIVATE ${ZEROP_CXX_FLAGS} -w -ffp-contract=off)
   target_compile_definitions(zerop_tmalign PUBLIC ZEROP_WITH_TMALIGN=1)
-  message(STATUS "zerop: TM-align ON (Foldseek at ${FOLDSEEK_SRC_DIR}): --rescore3d (MIT TM_ms + lrLDDT) "
-                 "and --rescore3d-legacy (Foldseek TM-align + LDDT); binaries are GPL-3.0 combined works")
+  message(STATUS "zerop: TM-align ON (Foldseek at ${FOLDSEEK_SRC_DIR}): --rescore3d (built-in TM_ms + lrLDDT) "
+                 "and --rescore3d-legacy (Foldseek TM-align + LDDT); combined with GPL-3.0 Foldseek (local/private use only, see LICENSE)")
 else()
-  message(STATUS "zerop: TM-align OFF: pure-MIT build with built-in --rescore3d (TM_ms + lrLDDT); "
-                 "--rescore3d-legacy disabled; binaries are MIT")
+  message(STATUS "zerop: TM-align OFF: default build with built-in --rescore3d (TM_ms + lrLDDT); "
+                 "--rescore3d-legacy disabled; licensed under LicenseRef-MITNC-NoAI-1.0 (see LICENSE)")
 endif()
 
 
@@ -159,7 +159,7 @@ if(ZEROP_WITH_CUDA)
   endif()
   target_link_libraries(sw_fast_0p_gpu PRIVATE CUDA::cublas CUDA::cudart)
   # The GPU legacy TM-align search (--rescore3d-legacy) is compiled only in the opt-in
-  # TM-align build; default MIT GPU builds reject --rescore3d-legacy.
+  # TM-align build; default GPU builds reject --rescore3d-legacy.
   if(ZEROP_WITH_TMALIGN)
     target_compile_definitions(sw_fast_0p_gpu PRIVATE ZEROP_WITH_TMALIGN=1)
   endif()

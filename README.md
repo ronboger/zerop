@@ -67,7 +67,7 @@ zerop createdb query.pdb -o query && zerop search query afdb_2m --gpu 0 --stage1
   --diag-d 256 --diag-bits 1 --diag-load-index afdb_2m.diag_d256_b1_conf.diagidx --conf-weight \
   --rescore3d off --topk 1000 -o hits.tsv
 
-# PDB50 on the CPU, with MIT 3D rescoring (database id `pdb50`; its files use the prefix pdb50_0p)
+# PDB50 on the CPU, with built-in 3D rescoring (database id `pdb50`; its files use the prefix pdb50_0p)
 zerop createdb query.pdb -o query && zerop search query pdb50_0p --threads 4 --rescore3d on --topk 1000 -o hits.tsv
 ```
 
@@ -109,7 +109,7 @@ page cache is enough; plan on free disk space equal to the download size.
    (+ `1.4*BLOSUM62` in the primary configuration), gap open `21.0`, extend `2.1`, `csls = 0.0`,
    window-40 amino-acid composition bias, and reverse-query decoy subtraction (`fwd - rev`).
    Optionally the score is multiplied by `sqrt(TM_ms * lrLDDT)` on the alignment
-   (`--rescore3d`, pure MIT, built into every binary). The paper-v1 score `sqrt(LDDT * TM)`
+   (`--rescore3d`, built-in Foldseek-free scorer, included in every binary). The paper-v1 score `sqrt(LDDT * TM)`
    with Foldseek TM-align is available as `--rescore3d-legacy` in TM-align builds.
 4. **Optional calibration.** Conformal risk control (`fnr_crc_threshold`), Learn-then-Test FDR
    thresholds, exact point-wise (`venn_abers_point`) and interpolated (`SVALookup`) Simplified
@@ -130,7 +130,7 @@ vectorized LDDT/TM rescoring).
 - **pLDDT weighting** (`--conf-weight`): with `.conf_u8` confidences (`zerop createdb
   --bfactor-is-plddt` for AlphaFold models), structural Smith-Waterman and GPU diag down-weight
   low-confidence residues. GPU 3D rescoring requires unit confidences.
-- **MIT Stage-3 score** (`--rescore3d on`): `SW x sqrt(TM_ms x lrLDDT)`, with refitted Simplified
+- **Built-in Stage-3 score** (`--rescore3d on`): `SW x sqrt(TM_ms x lrLDDT)`, with refitted Simplified
   Venn-Abers tables for SCOPe40 and CATH S40 (`zerop calibrate`).
 - **Mondrian CQR pruning** (`--bnb-cqr PATH`, CPU engine): two shipped models prune 3D rescoring.
   `cath_a005` is fit on CATH S40 (use it on SCOPe40); `scope_a005` is fit on SCOPe40 (use it on
@@ -181,7 +181,7 @@ TM-align (for `--rescore3d-legacy`) is built in.
 ### 3D rescoring (`--rescore3d`)
 
 `--rescore3d` multiplies the SW score by `sqrt(TM_ms * lrLDDT)` on the alignment. Every build
-includes the MIT scorer.
+includes the built-in Foldseek-free scorer.
 
 - `TM_ms` uses up to 11 deterministic Horn quaternion fits seeded from the full path and
   contiguous windows. Each seed has two full-path refits with weights `(1 + r^2/d0^2)^-2`.
@@ -206,13 +206,15 @@ cmake -S . -B build -DZEROP_WITH_TMALIGN=ON -DFOLDSEEK_SRC_DIR=/path/to/foldseek
 cmake --build build -j
 ```
 
-Binaries built this way combine MIT and GPL-3.0 code; distribute them under GPL-3.0 with
-upstream notices and corresponding source. Without TM-align, `--rescore3d-legacy` exits with an
-error; `--rescore3d` works in every build. The same rule holds for the GPU binary: its legacy
-TM-align search is compiled only with `-DZEROP_WITH_TMALIGN=ON` (add `-DZEROP_WITH_CUDA=ON`), and
-default MIT GPU builds reject `--rescore3d-legacy`. Default CPU and GPU builds are pure MIT. The default SVA calibration tables are fit on the MIT
-`--rescore3d` score `TM_ms × lrLDDT` (scalar and `--vec3d` probabilities differ by at most
-0.0032). The `*_legacy`
+Binaries built this way combine `zerop` code (`LicenseRef-MITNC-NoAI-1.0`) with GPL-3.0
+Foldseek code, so they are for local/private reproduction only and may not be redistributed
+without separate written permission (see `LICENSE` and `THIRD_PARTY_LICENSES.md`). Without
+TM-align, `--rescore3d-legacy` exits with an error; `--rescore3d` works in every build. The same
+rule holds for the GPU binary: its legacy TM-align search is compiled only with
+`-DZEROP_WITH_TMALIGN=ON` (add `-DZEROP_WITH_CUDA=ON`), and default GPU builds reject
+`--rescore3d-legacy`. Default CPU and GPU builds contain no GPL-3.0 code. The default SVA
+calibration tables are fit on the built-in (`mit`) `--rescore3d` score `TM_ms × lrLDDT` (scalar
+and `--vec3d` probabilities differ by at most 0.0032). The `*_legacy`
 tables are fit on scalar 2-pass `--rescore3d legacy` scores (not `--vec3d` or `--tm-fast1`).
 Refit code and protocol: `benchmarks/sva_refit/` (SVA tables) and `benchmarks/cqr_refit/` (Mondrian CQR models).
 
@@ -314,7 +316,7 @@ unclipped CRC bound if it removes hits. For `zerop lolalign`, use the same flags
 without the `lolalign-` prefix (with `--force` in place of `--lolalign-force-cal`).
 
 Foldseek with `lolalign` is an optional external GPL-3.0 tool. Install it separately
-from MIT-licensed `zerop`. Put Foldseek on `PATH`, set `ZEROP_FOLDSEEK_BIN`, or pass
+from `zerop`. Put Foldseek on `PATH`, set `ZEROP_FOLDSEEK_BIN`, or pass
 `--foldseek-bin`. Use `--query-fsdb` and
 `--target-fsdb` with the standalone command to reuse prebuilt Foldseek databases.
 
@@ -344,7 +346,7 @@ sequence columns.
 
 ### GPU search (optional CUDA)
 
-Build the standalone CUDA Stage-1 + fused Stage-2 SW engine (`sw_fast_0p_gpu`) with CMake or `make gpu` (MIT-licensed, zero Foldseek dependency; CPU-only builds do not require CUDA):
+Build the standalone CUDA Stage-1 + fused Stage-2 SW engine (`sw_fast_0p_gpu`) with CMake or `make gpu` (zero Foldseek dependency; CPU-only builds do not require CUDA):
 
 ```bash
 # CMake (default architectures: sm_75, sm_86, sm_90)
@@ -409,7 +411,7 @@ raw BLOSUM62 track to preserve byte-identical parity with the paper binaries).
 ## Repository layout
 
 ```
-cpp/                     SIMD kernels + zerop_tm.h (MIT TM_ms + optional TM-align bridge) + blosum62.inc
+cpp/                     SIMD kernels + zerop_tm.h (built-in TM_ms + optional TM-align bridge) + blosum62.inc
 src/zerop/               Python package (structure, features, pool, io, search, index, calibrate, complexes, cli)
 src/zerop/data/          tier0_p48_seed77.npy (frozen 88x48 QR projector), sva/*.csv (Venn-Abers tables)
 webapp/                  Portable CPU FastAPI web server, static UI, Dockerfile, Cloud Run / Compose configs
@@ -451,4 +453,4 @@ Preprint: https://www.biorxiv.org/content/10.64898/2026.12.03.771265v1
 
 ## License
 
-MIT (see `LICENSE` and `THIRD_PARTY_LICENSES.md`).
+MIT + No Claude & No AI Training (`LicenseRef-MITNC-NoAI-1.0`; see `LICENSE` and `THIRD_PARTY_LICENSES.md`). Optional TM-align builds link external GPL-3.0 Foldseek code for local/private use only; see above.

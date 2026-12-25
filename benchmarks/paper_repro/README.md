@@ -31,7 +31,7 @@ and the historical descriptors, scoring, and SVA tables for their calibrated LoL
 Other drivers call kernels by their original names under `$ZEROP_DATA/...` (for example
 `speed_v4/sw_fast_0p_mmap_bdw` and `bin/sw_gotoh_t548aln_bdw`). Build the package kernels with
 `-DZEROP_STATIC=ON -DZEROP_WITH_TMALIGN=ON` and symlink them to those names. In current kernels
-`--rescore3d` is the pure-MIT `sw*sqrt(TM_ms*lrLDDT)` score; the paper binaries' `--rescore3d`
+`--rescore3d` is the built-in Foldseek-free `sw*sqrt(TM_ms*lrLDDT)` score; the paper binaries' `--rescore3d`
 is `--rescore3d-legacy` there. To rerun these drivers on rebuilt kernels, wrap each one so it
 maps `--rescore3d` to `--rescore3d-legacy`. With that flag the rebuilt `sw_fast_0p_mmap` gives
 byte-identical hits to the paper binary (checked on 64 SCOPe queries × the full SCOPe target). Note that `core/sw_driver.py` pins the

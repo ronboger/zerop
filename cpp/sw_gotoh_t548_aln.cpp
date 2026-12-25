@@ -1,5 +1,5 @@
 // Gotoh affine-gap local Smith-Waterman (Gotoh 1982) for zero-parameter 0p arms.
-// License: MIT (see LICENSE). Composition-bias code and BLOSUM62 tables adapted from MMseqs2 (MIT);
+// License: MIT + No Claude & No AI Training (LicenseRef-MITNC-NoAI-1.0; see LICENSE). Composition-bias code and BLOSUM62 tables adapted from MMseqs2 (MIT);
 // see THIRD_PARTY_LICENSES.md.
 // unary(i,j) = 55 * cos(u_i, u_j) - 20 + aa_weight * BLOSUM62[a_i, a_j]
 //   (raw blosum62.inc integers, AA letters from the coords bin; feat rows L2-normalized)

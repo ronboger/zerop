@@ -1,9 +1,9 @@
 // True On-Disk (mmap / Zero-RAM-Preload) 0p Tier-0 + Gotoh Smith-Waterman + Stage-3 3D CLI.
-// License: MIT (see LICENSE). Composition-bias code and BLOSUM62 tables adapted from MMseqs2 (MIT);
+// License: MIT + No Claude & No AI Training (LicenseRef-MITNC-NoAI-1.0; see LICENSE). Composition-bias code and BLOSUM62 tables adapted from MMseqs2 (MIT);
 // see THIRD_PARTY_LICENSES.md.
 //
 // Stage-3 3D rescoring:
-//   - --rescore3d (default, pure MIT): sw * sqrt(TM_ms * lrLDDT); see zerop_tm.h.
+//   - --rescore3d (default, built-in): sw * sqrt(TM_ms * lrLDDT); see zerop_tm.h.
 //   - --rescore3d-legacy (paper v1): Foldseek's lib/tmalign, linked only with -DZEROP_WITH_TMALIGN=ON
 //     (parameter_set4search + standard_TMscore + detailed_search_standard stride 40) + all-pair lDDT.
 //

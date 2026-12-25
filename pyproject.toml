@@ -7,7 +7,7 @@ name = "zerop"
 version = "2.0.0"
 description = "Zero-parameter protein structure search: 55D polymer-null descriptors, 512D Stage-1 vectors, SIMD Smith-Waterman."
 readme = "README.md"
-license = { text = "MIT" }
+license = { text = "MIT + No Claude & No AI Training (LicenseRef-MITNC-NoAI-1.0; see LICENSE)" }
 authors = [{ name = "Ron Boger" }]
 requires-python = ">=3.9"
 dependencies = ["numpy>=1.22"]

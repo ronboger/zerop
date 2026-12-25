@@ -1,4 +1,4 @@
-// Copyright (c) 2026 0p contributors. MIT License.
+// Copyright (c) 2026 Ron Boger / 0p contributors. LicenseRef-MITNC-NoAI-1.0 (see LICENSE).
 #pragma once
 
 #include <cmath>
