@@ -518,6 +518,25 @@ function runLabel() {
   return state.mode === 'search' ? `Search ${dbi ? dbShort(dbi) : 'database'}` : 'Align';
 }
 
+// Additional descriptions complement the live catalog returned by /api/info and /api/databases.
+const DB_DETAILS = {
+  scope40: { source: 'SCOPe structural domains', bullets: ['SCOPe domains filtered at 40% sequence identity.', 'Structural classification describes evolutionary and fold relationships.'], links: [['SCOPe', 'https://scop.berkeley.edu/']] },
+  cath_s40: { source: 'CATH structural domains', bullets: ['CATH S40 non-redundant domain set, filtered at 40% sequence identity.', 'CATH supplies structural and evolutionary classifications.'], links: [['CATH', 'https://www.cathdb.info/']] },
+  pdb50: { source: 'RCSB Protein Data Bank', bullets: ['Experimental structures from the Protein Data Bank, clustered at 50% sequence identity.'], links: [['RCSB PDB', 'https://www.rcsb.org/']] },
+  bfvd_v3_30: { source: 'BFVD v3 viral structures', bullets: ['Predicted viral structures from the Big Fantastic Virus Database.', 'BFVD30 is a non-redundant clustered viral structure set.'], links: [['BFVD', 'https://bfvd.foldseek.com/']] },
+  virome_unified: { source: 'BFVD v3 and Nomburg et al. viral structures', bullets: [
+    'Combines 1,163,400 BFVD v3 viral structures and 129,079 Nomburg et al. eukaryotic, archaeal and phage structures: 1,292,479 viral structures in total.',
+    'Clustered using 0p bidirectional structural TM ≥ 0.50 and coverage ≥ 0.90 into 602,592 non-redundant representatives: 474,462 BFVD-only, 99,965 Nomburg-only and 28,165 merged BFVD+Nomburg clusters.',
+    'Includes source and host-domain labels and closest cellular fold annotations from AlphaFold DB (best_afdb and TM); available confidence metadata includes pLDDT and pTM.'
+  ], links: [['BFVD', 'https://bfvd.foldseek.com/'], ['AlphaFold DB', 'https://alphafold.ebi.ac.uk/'], ['0p source and documentation', 'https://github.com/ronboger/zerop']] },
+  esm_clusters_1p6m: { source: 'ESM Metagenomic Atlas', bullets: ['Predicted metagenomic protein structures from the ESM Metagenomic Atlas, grouped into non-redundant clusters.'], links: [['ESM Atlas', 'https://esmatlas.com/']] },
+  afdb_clusters_2m: { source: 'AlphaFold Protein Structure Database', bullets: ['Predicted protein structures from AlphaFold DB, grouped into non-redundant clusters.', 'Model confidence is described by pLDDT where available.'], links: [['AlphaFold DB', 'https://alphafold.ebi.ac.uk/']] },
+};
+
+function dbDetails(d) {
+  return DB_DETAILS[d.id] || { source: d.label || d.id, bullets: [], links: [] };
+}
+
 // One-line size and typical-latency cue next to the database picker.
 function dbLatency(d) {
   const n = d.n_domains || 0;
@@ -529,14 +548,69 @@ function dbLatency(d) {
   return { text: n >= 5e4 ? '~1–3 s' : '~50 ms', slow: n >= 5e4 };
 }
 function renderDbHint() {
-  const el = $('#db-hint'), d = activeDbInfo();
+  const el = $('#db-info-btn'), d = activeDbInfo();
   if (!el) return;
-  if (!d || !d.n_domains) { el.hidden = true; return; }
+  if (!d) { el.hidden = true; return; }
   const lat = dbLatency(d);
-  el.textContent = `${fmtCount1(d.n_domains)} ${dbNoun(d)} · ${lat.text}`;
+  const count = d.n_domains != null ? `${fmtCount1(d.n_domains)} ${dbNoun(d)}` : 'Database information';
+  el.textContent = `${count} · ${lat.text} ⓘ`;
   el.classList.toggle('slow', lat.slow);
-  el.title = `${(d.n_domains).toLocaleString()} ${dbNoun(d)}; typical search time ${lat.text.replace('~', 'about ')}`;
+  el.title = `About ${d.label || d.id}; typical search time ${lat.text.replace('~', 'about ')}`;
   el.hidden = false;
+  renderDbInformation(d);
+}
+
+function renderDbInformation(d) {
+  const details = dbDetails(d);
+  const count = d.n_domains != null ? `${Number(d.n_domains).toLocaleString()} ${dbNoun(d)}` : 'Count unavailable';
+  const description = d.description || details.source;
+  const bullets = details.bullets.map(item => `<li>${esc(item)}</li>`).join('');
+  const content = `<p class="db-meta">${esc(count)} · typical search ${esc(dbLatency(d).text)}</p><div class="db-copy"><p>${esc(description)}</p>${bullets ? `<ul>${bullets}</ul>` : ''}</div>`;
+  $('#db-popout-content').innerHTML = `<h2 id="db-popout-title">${esc(d.label || d.id)}</h2>${content}`;
+  const links = [...details.links, ['0p documentation', 'https://github.com/ronboger/zerop']];
+  const comparison = (state.info.databases || []).map(item => {
+    const size = item.n_domains != null ? `${Number(item.n_domains).toLocaleString()} ${dbNoun(item)}` : 'Count unavailable';
+    return `<div class="db-comparison-item"><div><strong>${esc(item.label || item.id)}</strong><p>${esc(size)} · ${esc(dbDetails(item).source)}</p></div><button type="button" data-select-db="${esc(item.id)}"${item.id === d.id ? ' disabled' : ''}>${item.id === d.id ? 'Selected' : 'Select'}</button></div>`;
+  }).join('');
+  const metadata = [d.backend ? `Backend: ${d.backend}` : '', d.conformal ? 'Conformal calibration available' : 'Conformal calibration not listed'].filter(Boolean).join(' · ');
+  $('#db-details-content').innerHTML = `<h3>${esc(d.label || d.id)}</h3>${content}<p class="small muted">${esc(metadata)}</p><p>${links.map(([label, url]) => `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(label)} ↗</a>`).join(' · ')}</p><h3>Compare databases</h3><div class="db-comparison">${comparison}</div>`;
+}
+
+function setupDbInformation() {
+  const popout = $('#db-popout'), button = $('#db-info-btn'), whichBtn = $('#db-which-btn'), dialog = $('#db-details-dialog');
+  if (!popout || !button || !dialog) return;
+  const triggers = [button, whichBtn].filter(Boolean);
+  const nativePopover = Object.hasOwn(HTMLElement.prototype, 'popover');
+  const closePopout = () => {
+    if (nativePopover) { if (popout.matches(':popover-open')) popout.hidePopover(); }
+    else { popout.classList.remove(':popover-open'); popout.hidden = true; triggers.forEach(t => t.setAttribute('aria-expanded', 'false')); }
+  };
+  if (!nativePopover) {
+    popout.hidden = true;
+    triggers.forEach(t => {
+      t.setAttribute('aria-expanded', 'false');
+      t.addEventListener('click', () => {
+        const open = popout.hidden;
+        popout.hidden = !open;
+        popout.classList.toggle(':popover-open', open);
+        triggers.forEach(btn => btn.setAttribute('aria-expanded', String(open)));
+      });
+    });
+    document.addEventListener('click', e => { if (!popout.hidden && !popout.contains(e.target) && !triggers.some(t => t.contains(e.target))) closePopout(); });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && !popout.hidden) { closePopout(); button.focus(); } });
+  }
+  $('#db-popout-close').addEventListener('click', () => { closePopout(); button.focus(); });
+  $('#db-more-details').addEventListener('click', () => { closePopout(); dialog.showModal(); });
+  $('#db-details-content').addEventListener('click', e => {
+    const select = e.target.closest('[data-select-db]');
+    if (select) { setDb(select.dataset.selectDb); dialog.close(); button.focus(); }
+  });
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    const outside = e => { const r = dialog.getBoundingClientRect(); return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom; };
+    let downOutside = false;
+    dialog.addEventListener('pointerdown', e => { downOutside = outside(e); });
+    dialog.addEventListener('pointerup', e => { if (downOutside && outside(e)) dialog.close(); downOutside = false; });
+  }
 }
 
 function setMode(mode) {
@@ -1118,6 +1192,54 @@ function hitPdb(h) {
 const xl = (href, text, title) => `<a class="xl" href="${esc(href)}" target="_blank" rel="noopener" title="${esc(title)}">${esc(text)} ↗</a>`;
 const rcsbLink = pdb => pdb ? xl(`https://www.rcsb.org/structure/${encodeURIComponent(pdb)}`, 'RCSB', `Open ${pdb} at RCSB PDB`) : '';
 
+const NOMBURG_VIRUS_ID_RE = /^NV_(EUK|ARC|PHG)_/;
+const BFVD_INTERNAL_ID_RE = /^BFVD_X/;
+const NOMBURG_REALM_LABELS = { EUK: 'Eukaryotic virus', ARC: 'Archaeal virus', PHG: 'Phage' };
+
+function nomburgViromeInfo(h) {
+  const sid = String(h?.sid || '');
+  const prefix = (sid.match(NOMBURG_VIRUS_ID_RE) || [])[1] || '';
+  const source = String(h?.source || '').trim().toLowerCase();
+  if (source !== 'jason' && !prefix) return null;
+  const rawRealm = String(h?.realm || '').trim();
+  const normalizedRealm = rawRealm.toLowerCase();
+  let realm = prefix ? NOMBURG_REALM_LABELS[prefix] : '';
+  if (!realm) {
+    if (/eukary/.test(normalizedRealm)) realm = NOMBURG_REALM_LABELS.EUK;
+    else if (/archae/.test(normalizedRealm)) realm = NOMBURG_REALM_LABELS.ARC;
+    else if (/phage|bacteriophage/.test(normalizedRealm)) realm = NOMBURG_REALM_LABELS.PHG;
+    else realm = rawRealm;
+  }
+  return { label: 'Nomburg virome', realm };
+}
+
+function bfvdClusterHitId(h, acc = '') {
+  const sid = String(h?.sid || '').trim();
+  if (!sid || BFVD_INTERNAL_ID_RE.test(sid) || nomburgViromeInfo(h)) return '';
+  const source = String(h?.source || '').trim().toLowerCase();
+  if (source && source !== 'bfvd') return '';
+  return acc || sid;
+}
+
+function nomburgViromeTagHtml(h) {
+  const info = nomburgViromeInfo(h);
+  if (!info) return '';
+  const label = info.realm ? `${info.label} · ${info.realm}` : info.label;
+  const title = h.original_id ? `${label}; original ID ${h.original_id}` : label;
+  return `<span class="muted virome-tag" title="${esc(title)}">${esc(label)}</span>`;
+}
+
+function cellularBridgeHtml(h) {
+  if (!h || h.best_afdb_tm == null) return '';
+  const tm = Number(h.best_afdb_tm);
+  if (!isFinite(tm)) return '';
+  const best = String(h.best_afdb || '').trim();
+  if (best && tm >= 0.50) {
+    return `<span class="muted">Closest cellular fold: <a href="https://alphafold.ebi.ac.uk/entry/${encodeURIComponent(best)}" target="_blank" rel="noopener">${esc(best)} ↗</a> (TM ${tm.toFixed(2)})</span>`;
+  }
+  return '<span class="muted">Viral-only fold (no cellular AFDB match ≥ 0.50)</span>';
+}
+
 function visibleHits() {
   const f = $('#filter').value.trim().toLowerCase();
   const pmin = state.pmin || 0;
@@ -1160,9 +1282,10 @@ function renderHits() {
     const acc = kind === 'afdb' || kind === 'bfvd' ? extractUniprotAcc(h.sid) : '';
     let clsHtml;
     if (kind === 'bfvd') {
-      const encoded = encodeURIComponent(acc || h.sid);
-      const bv = xl(`https://bfvd.foldseek.com/cluster/${encoded}`, 'BFVD', `Open ${h.sid} in BFVD`);
-      const up = acc ? xl(`https://www.uniprot.org/uniprotkb/${encoded}/entry`, 'UniProt', `Open ${acc} in UniProt`) : '';
+      const bfvdId = bfvdClusterHitId(h, acc);
+      const bv = bfvdId ? xl(`https://bfvd.foldseek.com/cluster/${encodeURIComponent(bfvdId)}`, 'BFVD', `Open ${bfvdId} in BFVD`) : '';
+      const up = acc ? xl(`https://www.uniprot.org/uniprotkb/${encodeURIComponent(acc)}/entry`, 'UniProt', `Open ${acc} in UniProt`) : '';
+      const viromeTag = nomburgViromeTagHtml(h);
       const title = h.protein && h.protein !== h.sid ? h.protein : '';
       const metaBits = [
         h.species || '',
@@ -1173,7 +1296,7 @@ function renderHits() {
       const info = title || metaBits
         ? `<div class="uniprot-row" title="${esc(rowTitle)}">${title ? `<span class="fam-line">${esc(title)}</span>` : ''}${metaBits ? `<small>${esc(metaBits)}</small>` : ''}</div>`
         : '';
-      clsHtml = `${info}<span class="links">${bv}${up}</span>`;
+      clsHtml = `${info}<span class="links">${viromeTag}${bv}${up}</span>`;
     } else if (kind === 'esm') {
       const encoded = encodeURIComponent(h.sid);
       const ea = xl(`https://esmatlas.com/explore/detail/${encoded}`, 'ESM Atlas', `Open ${h.sid} in ESM Metagenomic Atlas`);
@@ -1237,8 +1360,8 @@ function externalLinks(h, dbKind, acc) {
   if (dbKind === 'scope') links.push(`<a href="https://scop.berkeley.edu/sid=${encodeURIComponent(h.sid)}" target="_blank" rel="noopener">SCOPe</a>`);
   if (dbKind === 'cath') links.push(`<a href="https://www.cathdb.info/version/latest/domain/${encodeURIComponent(h.sid)}" target="_blank" rel="noopener">CATH</a>`);
   if (dbKind === 'bfvd') {
-    const id = acc || h.sid;
-    links.push(`<a href="https://bfvd.foldseek.com/cluster/${encodeURIComponent(id)}" target="_blank" rel="noopener">BFVD ↗</a>`);
+    const id = bfvdClusterHitId(h, acc);
+    if (id) links.push(`<a href="https://bfvd.foldseek.com/cluster/${encodeURIComponent(id)}" target="_blank" rel="noopener">BFVD ↗</a>`);
     if (acc) links.push(`<a href="https://www.uniprot.org/uniprotkb/${encodeURIComponent(acc)}/entry" target="_blank" rel="noopener">UniProt ↗</a>`);
   } else if (dbKind === 'esm') {
     const id = encodeURIComponent(h.sid);
@@ -1276,7 +1399,10 @@ async function selectHit(h) {
   });
   $('#detail-title').textContent = `${state.query.label} ↔ ${h.sid}`;
   const lineage = [h.cl, h.fold, h.superfamily, h.family].filter(Boolean).join(' › ');
+  const nomburg = dbKind === 'bfvd' ? nomburgViromeInfo(h) : null;
   const viralMeta = dbKind === 'bfvd' ? [
+    nomburg ? `Source: ${nomburg.label}${nomburg.realm ? ` (${nomburg.realm})` : ''}` : '',
+    h.original_id && h.original_id !== h.sid ? `Original ID: ${h.original_id}` : '',
     h.host ? `Host: ${h.host}` : (h.host_cat ? `Host: ${h.host_cat}` : ''),
     h.plddt != null ? `pLDDT ${h.plddt.toFixed(1)}` : '',
     h.ptm != null ? `pTM ${h.ptm.toFixed(2)}` : '',
@@ -1287,7 +1413,8 @@ async function selectHit(h) {
     h.cluster_size > 1 ? `cluster of ${h.cluster_size}` : '',
   ].filter(Boolean).join(' · ') : '');
   const ext = externalLinks(h, dbKind, acc);
-  const sub = [lineage ? `<span class="muted">${esc(lineage)}</span>` : '', viralMeta ? `<span class="muted">${esc(viralMeta)}</span>` : '', ext].filter(Boolean).join(' · ');
+  const cellularBridge = dbKind === 'bfvd' ? cellularBridgeHtml(h) : '';
+  const sub = [lineage ? `<span class="muted">${esc(lineage)}</span>` : '', viralMeta ? `<span class="muted">${esc(viralMeta)}</span>` : '', cellularBridge, ext].filter(Boolean).join(' · ');
   $('#detail-desc').innerHTML = `<b>${esc(h.protein || h.sid)}</b>${h.species ? ' · ' + esc(h.species) : ''}${sub ? '<br>' + sub : ''}`;
   if (acc) annotateSelectedHit(result, h, acc);
   // Dim the viewer until the hit's coordinates arrive, so title and 3D model never disagree.
@@ -1825,6 +1952,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   makeSlot('slot-b', 'Structure B');
   $$('.tab').forEach(t => t.onclick = () => setMode(t.dataset.mode));
   $('#db-select').onchange = () => setMode(state.mode);
+  setupDbInformation();
   $('#run').onclick = () => { if (state.ctrl) cancelRun(); else run(); };
   $$('#alpha-seg button').forEach(b => b.onclick = () => setAlpha(b.dataset.alpha, true));
   $('#filter').oninput = renderHits;

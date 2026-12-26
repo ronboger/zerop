@@ -413,11 +413,41 @@ td .cp-out { display: inline-block; margin-left: 4px; font-size: 10.5px; color: 
 
 /* ---------------------------------------------------------------- launch polish */
 .db-opt { display: flex; gap: 6px 8px; align-items: center; flex-wrap: wrap; }
-.db-guide-link { font-size: 12px; text-decoration: underline; }
+.db-guide-link { border: 0; background: none; padding: 0; color: var(--orange-ink); font-size: 12px; text-decoration: underline; cursor: pointer; }
+.db-popout-actions { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 12px; }
 .db-hint { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px; background: var(--bg2);
   border: 1px solid var(--line); color: var(--ink2); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .db-hint::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--teal); }
 .db-hint.slow::before { background: var(--d3); }
+.db-hint { cursor: pointer; anchor-name: --database-info; }
+.db-hint:hover, .db-hint:focus-visible { border-color: var(--orange); color: var(--ink); }
+#db-popout, #db-details-dialog { background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-lg); }
+#db-popout { position: fixed; width: min(380px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; padding: 18px; z-index: 50; }
+@supports (position-area: block-end) {
+  #db-popout { position-anchor: --database-info; inset: auto; margin: 0; position-area: block-end span-inline-end; position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline; }
+}
+@supports not (position-area: block-end) {
+  #db-popout { inset: 0; margin: auto; }
+}
+@supports not selector(:popover-open) {
+  [popover] { display: none; }
+  [popover].\:popover-open { display: block; }
+}
+[popover]:is(:popover-open, .\:popover-open) { display: block; }
+.db-close { float: right; border: 0; background: none; color: var(--ink2); font-size: 23px; line-height: 1; cursor: pointer; }
+.db-details-link { padding: 0; border: 0; background: none; color: var(--orange-ink); font-weight: 600; cursor: pointer; }
+.db-meta { color: var(--teal-ink); font-size: 12px; font-weight: 600; }
+.db-copy { color: var(--ink2); }
+.db-copy ul { padding-left: 20px; }
+#db-details-dialog { width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 22px; }
+#db-details-dialog::backdrop { background: rgba(38,30,18,.38); }
+dialog:modal { overscroll-behavior: contain; }
+dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
+.db-dialog-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
+.db-comparison { display: grid; gap: 8px; }
+.db-comparison-item { display: flex; justify-content: space-between; align-items: center; gap: 12px; border: 1px solid var(--line); border-radius: 9px; padding: 10px; }
+.db-comparison-item p { margin: 2px 0 0; color: var(--ink2); font-size: 12px; }
+.db-comparison-item button { flex: none; border: 1px solid var(--line); border-radius: 8px; background: var(--bg2); padding: 5px 10px; cursor: pointer; }
 .pmin { display: inline-flex; gap: 6px; align-items: center; font-size: 12px; color: var(--ink2); }
 .pmin .opt-label { white-space: nowrap; }
 .pmin .seg button { font-variant-numeric: tabular-nums; white-space: nowrap; }

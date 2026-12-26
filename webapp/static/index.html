@@ -178,8 +178,16 @@
       <div class="opts" id="search-opts">
         <div class="db-opt">
           <label id="db-label">Database <select id="db-select"></select></label>
-          <a class="db-guide-link" href="/docs/#databases">Which database?</a>
-          <span class="db-hint" id="db-hint" hidden></span>
+          <button type="button" class="db-guide-link" id="db-which-btn" popovertarget="db-popout">Which database?</button>
+          <button type="button" class="db-hint" id="db-info-btn" popovertarget="db-popout" hidden></button>
+          <div id="db-popout" popover="auto" aria-labelledby="db-popout-title">
+            <button type="button" class="db-close" id="db-popout-close" aria-label="Close database information">×</button>
+            <div id="db-popout-content"></div>
+            <div class="db-popout-actions">
+              <button type="button" class="db-details-link" id="db-more-details">Compare all databases →</button>
+              <a class="db-details-link" href="/docs/#databases">Full guide ↗</a>
+            </div>
+          </div>
         </div>
         <div class="opt-search recall">
           <span class="opt-label">Conformal FNR<span class="tip" id="tip-alpha" tabindex="0" role="button" aria-label="What is Conformal FNR?" data-tip="Conformal Risk Control sets a Stage-1 cutoff with nominal targets of ~90% expected fold recall at FNR 0.10 and ~80% at FNR 0.20 (topology recall on CATH S40). PDB50 and the predicted databases use cutoffs transferred from SCOPe40. The lower FNR target admits more candidates.">?</span></span>
@@ -199,6 +207,14 @@
     <p class="status" id="status" role="status" aria-live="polite"></p>
     <noscript><p class="status">Interactive browser search requires JavaScript. You can also run 0p (zerop) locally via <a href="https://github.com/ronboger/zerop" target="_blank" rel="noopener">github.com/ronboger/zerop</a>. See the <a href="/docs/">search &amp; alignment guide</a> and <a href="/docs/validation/">validation benchmarks</a>.</p></noscript>
   </section>
+
+  <dialog id="db-details-dialog" closedby="any" aria-labelledby="db-details-title">
+    <div class="db-dialog-head">
+      <h2 id="db-details-title">Database details</h2>
+      <form method="dialog"><button class="db-close" aria-label="Close database details">×</button></form>
+    </div>
+    <div id="db-details-content"></div>
+  </dialog>
 
   <section class="results" id="results" hidden>
     <div class="hits card" id="hits-card">
@@ -329,6 +345,7 @@
               <tr><td><b>CATH S40</b></td><td>CATH S40 non-redundant</td><td class="num">30,744 domains</td><td>Native (Topology / Homology)</td></tr>
               <tr><td><b>PDB50</b></td><td>RCSB PDB (50% seq ID, 80% cov; 1.54M chains)</td><td class="num">76,080 structures</td><td>SCOPe40-transferred</td></tr>
               <tr><td><b>BFVD30</b></td><td>BFVD v3 viral proteins (30% seq ID, 80% cov; 5.78M models, CC-BY 4.0)</td><td class="num">1,291,880 structures</td><td>SCOPe40-transferred · pLDDT-weighted</td></tr>
+              <tr><td><b>Virome-Clusters</b></td><td>Unified clustered virome: BFVD v3 + Nomburg eukaryotic, archaeal, and phage structures (0p structural TM ≥ 0.50, cov ≥ 0.90 from 1.29M models) with AFDB cellular-fold bridge</td><td class="num">602,592 structures</td><td>SCOPe40-transferred · pLDDT-weighted</td></tr>
               <tr><td><b>ESM-Clusters</b></td><td>AFESM metagenomic-only structural clusters (ESMAtlas30 pTM/pLDDT ≥ 0.7, CC-BY 4.0)</td><td class="num">1,583,999 structures</td><td>SCOPe40-transferred · pLDDT-weighted</td></tr>
               <tr><td><b>AFDB-Clusters</b></td><td>AlphaFold DB clusters</td><td class="num">2,026,453 structures</td><td>SCOPe40-transferred · pLDDT-weighted</td></tr>
             </tbody>
