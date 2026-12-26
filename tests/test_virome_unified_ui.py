@@ -101,6 +101,8 @@ def test_database_information_markup_and_styles():
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     docs = (STATIC / "docs" / "index.html").read_text(encoding="utf-8")
     css = (STATIC / "style.css").read_text(encoding="utf-8")
+    assert "6 databases (5M+ structures)" not in html
+    assert "7 databases (5.6M+ structures)" in html
     assert re.search(r'<button\b[^>]*id="db-which-btn"[^>]*popovertarget="db-popout"', html)
     assert re.search(r'<button\b[^>]*id="db-info-btn"[^>]*popovertarget="db-popout"', html)
     assert re.search(r'<div\b[^>]*id="db-popout"[^>]*popover="auto"', html)
@@ -149,5 +151,50 @@ active = state.info.databases[1];
 renderDbHint();
 text = elements['#db-popout-content'].innerHTML;
 assert(text.includes('Future &lt;DB&gt;') && text.includes('New source') && text.includes('12 structures'), 'future database fallback');
+'''
+    subprocess.run([node, "-e", script], check=True)
+
+
+def test_viewer_styles_ca_only_structures_with_node():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is required for JavaScript UI behavior checks")
+    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    helpers = js[js.index("function pale("):js.index("\nfunction draw(refit)")]
+    styles = js[js.index("function styleModels("):js.index("\n// Query / Hit legend")]
+    script = r'''
+const state = { pair: { res: { path: [[0, 1], [2, 3]] } }, showQ: true, showT: true, hlAligned: true, style: 'cartoon' };
+const css = () => '';
+''' + helpers + '\n' + styles + r'''
+function assert(condition, message) { if (!condition) throw Error(message); }
+const ca = 'ATOM      1  CA  ALA A   1      12.000  13.000  14.000  1.00  0.00           C\n' +
+           'ATOM      2  CA  GLY A   2      13.000  14.000  15.000  1.00  0.00           C\n';
+const full = 'ATOM      1  N   ALA A   1      12.000  13.000  14.000  1.00  0.00           N\n' + ca +
+             'ATOM      3  C   ALA A   1      14.000  15.000  16.000  1.00  0.00           C\n' +
+             'ATOM      4  O   ALA A   1      15.000  16.000  17.000  1.00  0.00           O\n';
+assert(isCaOnlyPdb(ca), 'CA-only PDB was not detected');
+assert(!isCaOnlyPdb(full), 'full-atom PDB was detected as CA-only');
+assert(!isCaOnlyPdb(''), 'empty PDB was detected as CA-only');
+assert(!isCaOnlyPdb('HETATM    1  CA  CA  A   1\n'), 'HETATM is not an ATOM record');
+function model() { return { calls: [], setStyle(selection, style) { this.calls.push({ selection, style: style.cartoon }); } }; }
+function run(qpdb, tpdb, style, highlighted = true) {
+  Object.assign(state.pair, { qpdb, tpdb });
+  Object.assign(state, { style, hlAligned: highlighted });
+  const q = model(), t = model();
+  styleModels(q, t);
+  return [q.calls, t.calls];
+}
+let [q, t] = run(full, ca, 'cartoon');
+assert(q.length === 2 && q.every(c => c.style.arrows === true && !c.style.style), 'query must use classic cartoon');
+assert(t.length === 2 && t.every(c => c.style.style === 'trace'), 'hit must use trace for base and highlight');
+assert(t[0].style.thickness === 0.25 && t[1].style.thickness === 0.45, 'highlight trace thickness');
+assert(JSON.stringify(t[1].selection.resi) === '[2,4]', 'hit aligned residues');
+assert(t[0].style.color !== t[1].style.color, 'unaligned hit should be faded');
+[q, t] = run(full, full, 'cartoon');
+assert([...q, ...t].every(c => c.style.arrows === true && !c.style.style), 'full-atom models must use classic cartoon');
+[q, t] = run(full, full, 'trace');
+assert([...q, ...t].every(c => c.style.style === 'trace'), 'trace mode must apply to both models');
+[q, t] = run(ca, full, 'cartoon', false);
+assert(q.length === 1 && q[0].style.style === 'trace' && q[0].style.thickness === 0.4, 'unhighlighted CA-only query');
 '''
     subprocess.run([node, "-e", script], check=True)

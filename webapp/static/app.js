@@ -1513,6 +1513,16 @@ function pale(hex, f) {
   return '#' + [mix(r, m >> 16), mix(g, (m >> 8) & 255), mix(b, m & 255)].map(v => v.toString(16).padStart(2, '0')).join('');
 }
 
+function isCaOnlyPdb(pdb) {
+  let hasAtom = false;
+  for (const line of (pdb || '').split('\n')) {
+    if (line.slice(0, 6).trim() !== 'ATOM') continue;
+    hasAtom = true;
+    if (['N', 'C', 'O'].includes(line.slice(12, 16).trim())) return false;
+  }
+  return hasAtom;
+}
+
 function draw(refit) {
   const p = state.pair; if (!p) return;
   const r = p.res, sup = r.superposition;
@@ -1527,9 +1537,12 @@ function draw(refit) {
   v.resize();
   const view = refit ? null : v.getView();
   v.removeAllModels(); v.removeAllLabels();
-  v.addModel(p.qpdb, 'pdb'); v.addModel(tpdb || '', 'pdb');
+  v.addModel(p.qpdb || '', 'pdb'); v.addModel(tpdb || '', 'pdb');
   applyVisibility(false);
-  if (view) v.setView(view); else v.zoomTo();
+  const visibleModels = [];
+  if (state.showQ && p.qpdb) visibleModels.push(0);
+  if (state.showT && tpdb) visibleModels.push(1);
+  if (view) v.setView(view); else if (visibleModels.length) v.zoomTo({ model: visibleModels });
   v.render();
   $('#png-view').disabled = !tpdb;
   v.spin(state.spin ? 'y' : false);
@@ -1546,15 +1559,17 @@ function styleModels(mq, mt) {
   const qc = css('--q') || '#1b9e77', tc = css('--t') || '#d95f02';
   const hl = state.hlAligned && qa.length > 0;
   const fade = c => hl ? pale(c, .75) : c;
-  if (state.style === 'trace') {
-    const st = (c, w, o) => ({ cartoon: { style: 'trace', color: c, thickness: w, opacity: o } });
-    mq.setStyle({}, st(fade(qc), hl ? 0.25 : 0.4, oq)); mt.setStyle({}, st(fade(tc), hl ? 0.25 : 0.4, ot));
-    if (hl) { mq.setStyle({ resi: qa }, st(qc, 0.45, oq)); mt.setStyle({ resi: ta }, st(tc, 0.45, ot)); }
-  } else {
-    const st = (c, o) => ({ cartoon: { color: c, thickness: 0.5, arrows: true, opacity: o } });
-    mq.setStyle({}, st(fade(qc), oq)); mt.setStyle({}, st(fade(tc), ot));
-    if (hl) { mq.setStyle({ resi: qa }, st(qc, oq)); mt.setStyle({ resi: ta }, st(tc, ot)); }
+  const qCaOnly = isCaOnlyPdb(state.pair.qpdb), tCaOnly = isCaOnlyPdb(state.pair.tpdb);
+  function applyModelStyle(model, caOnly, color, opacity, alignedResi) {
+    const trace = state.style === 'trace' || caOnly;
+    const st = (c, aligned) => trace
+      ? { cartoon: { style: 'trace', color: c, thickness: hl ? (aligned ? 0.45 : 0.25) : 0.4, opacity } }
+      : { cartoon: { color: c, thickness: 0.5, arrows: true, opacity } };
+    model.setStyle({}, st(fade(color), false));
+    if (hl) model.setStyle({ resi: alignedResi }, st(color, true));
   }
+  applyModelStyle(mq, qCaOnly, qc, oq, qa);
+  applyModelStyle(mt, tCaOnly, tc, ot, ta);
 }
 
 // Query / Hit legend toggles: show or hide each 3D model in place (no refetch, no camera change).
